@@ -128,6 +128,9 @@ class HookLoop:
         self.canary_seen = True
         self.holding_v = False
         self.rearms = 0
+        self.misses = 0          # check presses in a row that never arrived
+        self.blind = False       # True while Windows won't deliver our check presses at all
+        self.blind_ticks = 0
         self.tag = CANARY_FAMILY | (os.getpid() & 0xFFFF)
         self.passed_focus = ""
 
@@ -303,13 +306,45 @@ class HookLoop:
                 if parent and kernel32.WaitForSingleObject(parent, 0) == 0:  # SwiftCopy has closed
                     break
                 # Self-check: if our last F24 check press never reached the hook,
-                # Windows removed the hook - put it back now.
+                # Windows may have removed the hook - put it back. But Windows also drops
+                # synthetic key presses (never the real ones) while an admin window is in
+                # front, the screen is locked or a remote session is disconnected. Then
+                # every check "fails" although the hook is fine, so don't thrash.
+                why_not = check_blocked()
+                if why_not:
+                    if not self.blind:
+                        self.blind = True
+                        log(f"helper: self-check paused ({why_not}); Ctrl+V still watched")
+                    sent_ok = False
+                    self.misses = 0
+                    self.blind_ticks += 1
+                    if self.blind_ticks % 12 == 0:
+                        hook = arm(hook) or hook  # quiet safety re-arm about once a minute
+                    continue
                 if sent_ok and not self.canary_seen:
-                    self.rearms += 1
-                    log(f"helper: check press wasn't seen - keyboard watcher turned back on (#{self.rearms})")
-                    hook = arm(hook) or hook
-                elif not sent_ok:
-                    hook = arm(hook) or hook  # can't self-check (e.g. a locked screen) - re-arm anyway
+                    self.misses += 1
+                    if self.misses == 1:
+                        self.rearms += 1
+                        log(f"helper: check press wasn't seen - keyboard watcher turned back on (#{self.rearms})")
+                        hook = arm(hook) or hook
+                    else:
+                        # Still unseen right after a fresh re-arm: it's the check press that
+                        # is blocked, not the hook. Stay quiet, re-arm about once a minute.
+                        if not self.blind:
+                            self.blind = True
+                            log("helper: check presses are being blocked by Windows; "
+                                "self-check paused, re-arming once a minute")
+                        self.blind_ticks += 1
+                        if self.blind_ticks % 12 == 0:
+                            hook = arm(hook) or hook
+                elif sent_ok:
+                    if self.blind:
+                        log("helper: self-check working again")
+                    self.misses = 0
+                    self.blind = False
+                    self.blind_ticks = 0
+                elif not self.blind:
+                    hook = arm(hook) or hook  # couldn't send a check press - re-arm anyway
                 sent_ok = send_canary()
                 continue
             user32.TranslateMessage(ctypes.byref(msg))
@@ -317,6 +352,61 @@ class HookLoop:
         user32.UnhookWindowsHookEx(hook)
         log("Ctrl+V takeover is off (helper closed)")
         return 0
+
+
+def check_blocked() -> str:
+    """Why Windows would drop our check press right now ('' if it should arrive)."""
+    import ctypes
+    from ctypes import wintypes
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        user32.OpenInputDesktop.restype = wintypes.HANDLE
+        user32.CloseDesktop.argtypes = [wintypes.HANDLE]
+        desk = user32.OpenInputDesktop(0, False, 0x0100)  # DESKTOP_SWITCHDESKTOP
+        if not desk:
+            return "screen locked or remote session disconnected"
+        user32.CloseDesktop(desk)
+        user32.GetForegroundWindow.restype = wintypes.HWND
+        fg = user32.GetForegroundWindow()
+        if not fg:
+            return "no window in front"
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(fg, ctypes.byref(pid))
+        if pid.value and _is_elevated(kernel32, advapi32, pid.value) and \
+                not _is_elevated(kernel32, advapi32, os.getpid()):
+            return "an administrator window is in front"
+    except Exception:  # noqa: BLE001
+        return ""
+    return ""
+
+
+def _is_elevated(kernel32, advapi32, pid: int) -> bool:
+    import ctypes
+    from ctypes import wintypes
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+    advapi32.GetTokenInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p,
+                                             wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+    h = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return ctypes.get_last_error() == 5  # access denied: a protected/admin process
+    try:
+        tok = wintypes.HANDLE()
+        if not advapi32.OpenProcessToken(h, 0x0008, ctypes.byref(tok)):  # TOKEN_QUERY
+            return False
+        try:
+            elev = wintypes.DWORD()
+            size = wintypes.DWORD()
+            ok = advapi32.GetTokenInformation(tok, 20, ctypes.byref(elev), 4, ctypes.byref(size))  # TokenElevation
+            return bool(ok and elev.value)
+        finally:
+            kernel32.CloseHandle(tok)
+    finally:
+        kernel32.CloseHandle(h)
 
 
 def keep_responsive(kernel32) -> None:

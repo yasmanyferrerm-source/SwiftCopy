@@ -335,3 +335,32 @@ def test_big_queue_stays_fast(tmp_path):
     assert e.snapshot()["files_done"] == 6000
     assert took < 30, took
     assert max(calls) < 0.05, max(calls)  # progress figures stay instant
+
+
+def test_folder_pasted_into_its_own_parent_makes_numbered_copy(tmp_path):
+    """Ctrl+C a folder, Ctrl+V in the same place: 'Photos (2)', not 'a (2).jpg' inside Photos."""
+    write(tmp_path / "Photos" / "a.jpg", b"img")
+    e = run(CopyEngine(), [str(tmp_path / "Photos")], str(tmp_path))
+    assert sorted(os.listdir(tmp_path)) == ["Photos", "Photos (2)"]
+    assert os.listdir(tmp_path / "Photos") == ["a.jpg"]
+    assert (tmp_path / "Photos (2)" / "a.jpg").read_bytes() == b"img"
+    assert not e.errors
+
+
+def test_move_into_own_folder_does_nothing(tmp_path):
+    write(tmp_path / "Photos" / "a.jpg", b"img")
+    write(tmp_path / "note.txt", b"n")
+    run(CopyEngine(), [str(tmp_path / "Photos"), str(tmp_path / "note.txt")], str(tmp_path), move=True)
+    assert sorted(os.listdir(tmp_path)) == ["Photos", "note.txt"]
+    assert (tmp_path / "Photos" / "a.jpg").read_bytes() == b"img"
+
+
+def test_destination_deleted_between_jobs(tmp_path):
+    import shutil
+    write(tmp_path / "src" / "a.txt", b"1")
+    e = CopyEngine()
+    run(e, [str(tmp_path / "src" / "a.txt")], str(tmp_path / "out" / "sub"))
+    shutil.rmtree(tmp_path / "out")
+    run(e, [str(tmp_path / "src" / "a.txt")], str(tmp_path / "out" / "sub"))
+    assert (tmp_path / "out" / "sub" / "a.txt").read_bytes() == b"1"
+    assert not e.errors

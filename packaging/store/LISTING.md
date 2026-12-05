@@ -55,12 +55,16 @@ Make it yours with seven themes: Midnight, Daylight, Windows XP, Windows Vista, 
 
 SwiftCopy works entirely on your PC. No account, no ads, no tracking, and it never connects to the internet.
 
-### What's new in this version (1.5.1)
+### What's new in this version (1.6.0)
 
-- Ctrl+V in File Explorer stays with SwiftCopy far more reliably: the keyboard watcher runs at
-  high priority, is kept out of Windows efficiency mode, and checks itself every 5 seconds
-- Pasting while Explorer's left-hand folder tree is selected now goes through SwiftCopy too
-- Only one SwiftCopy runs at a time, even if both the Store and installer versions are present
+- A fresh new look: a progress ring, a live speed graph, stat tiles, icons throughout and
+  colour-coded status in the queue, in all seven themes (Midnight and Daylight redesigned)
+- Ctrl+V in File Explorer now shows a small progress window in the corner of the screen
+  instead of opening the full window (you can change this in Settings)
+- Pasting a folder into the folder it's already in now makes "Folder (2)", like Windows does
+- The Ctrl+V watcher no longer resets itself over and over while an administrator window is
+  open, the screen is locked, or a remote session is disconnected
+- Fixed copies failing if a destination folder was deleted between two copies
 
 ### Short description
 
@@ -71,7 +75,7 @@ Fast file copying with a queue, pause and resume, and smart handling of existing
 Copy and move queue: add more files while a copy is running
 Pause, resume, skip a file, or cancel at any time
 Ctrl+V in File Explorer copies with SwiftCopy
-Live progress: speed, time left, per-file and overall percentage
+Live progress: progress ring, speed graph, time left, per-file and overall percentage
 Overwrite, overwrite if newer, keep both or skip when a file exists
 Problem files are skipped and listed so you can retry them
 Optional verification checks every copy against the original

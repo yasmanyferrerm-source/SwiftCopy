@@ -5,7 +5,6 @@ import os
 import random
 import struct
 import sys
-import threading
 
 from PySide6.QtCore import (
     QAbstractTableModel, QModelIndex, QPointF, QRectF, QSettings, QSize, Qt, QTimer, Signal,
@@ -25,6 +24,7 @@ from . import APP_NAME, __version__, integration, shell, theme
 from .helperproc import HelperProcess
 from .log import log, log_path, log_path_for_explorer
 from .dialogs import CollisionDialog, ErrorDialog
+from .widgets import IconButton, MiniWindow, ProgressRing, SpeedGraph, Tile, make_icon
 from .engine import (
     Collision, CopyEngine, ErrorAction, FINAL_STATES, Settings, Status, format_eta, format_size,
 )
@@ -271,13 +271,19 @@ class HeroPanel(QFrame):
 
 
 class NavButton(QPushButton):
-    def __init__(self, text: str):
+    def __init__(self, text: str, icon: str):
         super().__init__()
         self.setObjectName("nav")
         self.setCheckable(True)
         self.setCursor(Qt.PointingHandCursor)
+        self.icon_name = icon
         lay = QHBoxLayout(self)
         lay.setContentsMargins(12, 0, 10, 0)
+        lay.setSpacing(11)
+        self.icon_lbl = QLabel()
+        self.icon_lbl.setFixedSize(18, 18)
+        self.icon_lbl.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.icon_lbl.setStyleSheet("background: transparent;")
         self.text_lbl = QLabel(text)
         self.text_lbl.setAttribute(Qt.WA_TransparentForMouseEvents)
         self.text_lbl.setStyleSheet("background: transparent; color: inherit;")
@@ -285,22 +291,27 @@ class NavButton(QPushButton):
         self.badge.setObjectName("badge")
         self.badge.setAttribute(Qt.WA_TransparentForMouseEvents)
         self.badge.hide()
+        lay.addWidget(self.icon_lbl)
         lay.addWidget(self.text_lbl)
         lay.addStretch(1)
         lay.addWidget(self.badge, 0, Qt.AlignVCenter)
-        self.setMinimumHeight(38)
+        self.setMinimumHeight(40)
         self.toggled.connect(lambda _: self._sync())
 
     def _sync(self):
         t = theme.current
         on = self.isChecked()
+        col = t["side_checked_text"] if on else t["side_text"]
         self.text_lbl.setStyleSheet(
-            f"background: transparent; color: {t['side_checked_text'] if on else t['side_text']};"
-            f"font-weight: {600 if on else 400};")
+            f"background: transparent; color: {col}; font-weight: {600 if on else 400};")
+        icol = t["side_checked_text"] if on else t["side_muted"]
+        self.icon_lbl.setPixmap(make_icon(self.icon_name, icol, 18).pixmap(18, 18))
 
     def set_badge(self, n: int, bad: bool = False):
         self.badge.setVisible(n > 0)
-        self.badge.setText(f"{n:,}")
+        text = f"{n:,}" if n < 100_000 else f"{n // 1000:,}k"
+        if self.badge.text() != text:
+            self.badge.setText(text)
         tone = "bad" if bad else ""
         if self.badge.property("tone") != tone:
             self.badge.setProperty("tone", tone)
@@ -459,17 +470,28 @@ class QueueDelegate(QStyledItemDelegate):
             return
         align = Qt.AlignVCenter | Qt.AlignLeft
         elide = Qt.ElideRight
-        if col == 0:
+        if col == 0:  # a coloured status pill
             p.save()
             p.setRenderHint(QPainter.Antialiasing)
             c = status_color(it.status)
+            text = it.status.value
+            fm = opt.fontMetrics
+            w = fm.horizontalAdvance(text) + 24
+            h = min(20, rect.height() - 8)
+            pill = QRectF(rect.left(), rect.center().y() - h / 2 + 0.5, w, h)
+            bg = QColor(c)
+            bg.setAlpha(46 if t["dark"] else 34)
             p.setPen(Qt.NoPen)
+            p.setBrush(bg)
+            rad = h / 2 if t["radius"] >= 4 else min(t["radius"], 3)
+            p.drawRoundedRect(pill, rad, rad)
             p.setBrush(c)
-            cy = rect.center().y()
-            p.drawEllipse(QRectF(rect.left(), cy - 3.5, 7, 7))
+            p.drawEllipse(QRectF(pill.left() + 7, pill.center().y() - 3, 6, 6))
+            p.setPen(c)
+            p.setFont(opt.font)
+            p.drawText(pill.adjusted(17, 0, -5, 0), int(Qt.AlignVCenter | Qt.AlignLeft), text)
             p.restore()
-            rect = rect.adjusted(15, 0, 0, 0)
-            text, text_color = it.status.value, c
+            return
         elif col == 1:
             text = os.path.basename(it.src) + ("\\" if it.is_dir else "")
         elif col == 2:
@@ -545,6 +567,11 @@ class MainWindow(QMainWindow):
         self._quitting = False
         self._tray_hint_shown = False
         self._last_cur = None
+
+        self.mini = MiniWindow(icon)
+        self.mini.open_main.connect(self._open_from_mini)
+        self.mini.pause_clicked.connect(self.toggle_pause)
+        self.mini.cancel_clicked.connect(self.cancel_all)
 
         self.tray = QSystemTrayIcon(icon, self) if QSystemTrayIcon.isSystemTrayAvailable() else None
         if self.tray:
@@ -626,28 +653,43 @@ class MainWindow(QMainWindow):
         logo.setPixmap(self.icon.pixmap(30, 30))
         logo.setStyleSheet("background: transparent;")
         brand.addWidget(logo)
-        brand.addWidget(label(APP_NAME, "brand"))
+        names = QVBoxLayout()
+        names.setSpacing(0)
+        names.addWidget(label(APP_NAME, "brand"))
+        names.addWidget(label("file copy manager", "sideNote"))
+        brand.addLayout(names)
         brand.addStretch(1)
         lay.addLayout(brand)
-        lay.addSpacing(18)
+        lay.addSpacing(22)
 
         self.nav_group = QButtonGroup(self)
         self.nav: list[NavButton] = []
-        for i, name in enumerate(self.PAGES):
-            b = NavButton(name)
+        for i, (name, icon) in enumerate(zip(self.PAGES, ("transfer", "queue", "problems", "settings"))):
+            b = NavButton(name, icon)
             b.clicked.connect(lambda _=False, i=i: self.go(i))
             self.nav_group.addButton(b, i)
             self.nav.append(b)
             lay.addWidget(b)
         lay.addStretch(1)
+        pill = QFrame()
+        pill.setObjectName("statusPill")
+        pl = QVBoxLayout(pill)
+        pl.setContentsMargins(12, 10, 12, 10)
+        pl.setSpacing(2)
         self.hook_lbl = label("", "hookOn", wrap=True)
-        lay.addWidget(self.hook_lbl)
-        lay.addSpacing(4)
+        pl.addWidget(self.hook_lbl)
+        self.hook_sub = label("", "sideNote", wrap=True)
+        pl.addWidget(self.hook_sub)
+        lay.addWidget(pill)
+        self.status_pill = pill
+        lay.addSpacing(8)
         lay.addWidget(label(f"Version {__version__}", "sideNote"))
         return side
 
     def go(self, i: int):
         self.stack.setCurrentIndex(i)
+        if hasattr(self, "timer"):
+            QTimer.singleShot(0, self.tick)
         if i == 1 and hasattr(self, "model"):
             self.model.refresh()
         self.nav[i].setChecked(True)
@@ -656,70 +698,56 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------------- hero
     def _build_hero(self) -> QWidget:
+        """The transfer deck: progress ring, what's happening, live speed graph, stat tiles."""
         self.hero = HeroPanel()
         lay = QVBoxLayout(self.hero)
-        lay.setContentsMargins(24, 18, 24, 20)
-        lay.setSpacing(10)
+        lay.setContentsMargins(20, 18, 20, 18)
+        lay.setSpacing(14)
 
         top = QHBoxLayout()
-        top.setSpacing(18)
-        self.pct_lbl = label("", "bigPct")
-        self.pct_lbl.setProperty("mode", "copy")
-        top.addWidget(self.pct_lbl, 0, Qt.AlignVCenter)
+        top.setSpacing(20)
+        self.ring = ProgressRing(124)
+        top.addWidget(self.ring, 0, Qt.AlignTop)
+
+        mid = QVBoxLayout()
+        mid.setSpacing(4)
+        head = QHBoxLayout()
+        head.setSpacing(6)
         titles = QVBoxLayout()
-        titles.setSpacing(2)
+        titles.setSpacing(1)
+        self.kicker = label("", "kicker")
         self.title_lbl = label("Ready", "heroTitle")
         self.sub_lbl = ElideLabel("", "heroSub", Qt.ElideRight)
-        self.sub_lbl.setMinimumWidth(220)
+        self.sub_lbl.setMinimumWidth(200)
+        titles.addWidget(self.kicker)
         titles.addWidget(self.title_lbl)
         titles.addWidget(self.sub_lbl)
-        top.addLayout(titles, 1)
-
-        btns = QHBoxLayout()
-        btns.setSpacing(6)
-        self.pause_btn = QPushButton("Pause")
+        head.addLayout(titles, 1)
+        self.pause_btn = IconButton("pause", "Pause")
         self.pause_btn.clicked.connect(self.toggle_pause)
-        self.skip_btn = QPushButton("Skip file")
+        self.skip_btn = IconButton("skip", "Skip")
+        self.skip_btn.setToolTip("Skip the file being copied")
         self.skip_btn.clicked.connect(self.engine.skip_current)
-        self.cancel_btn = QPushButton("Cancel")
-        self.cancel_btn.setObjectName("danger")
+        self.cancel_btn = IconButton("stop", "Cancel", "danger", tone="bad")
         self.cancel_btn.clicked.connect(self.cancel_all)
-        for b in (self.pause_btn, self.skip_btn, self.cancel_btn):
-            btns.addWidget(b)
-        top.addLayout(btns)
-        lay.addLayout(top)
-
-        self.stats = {}
-        stats_box = QHBoxLayout()
-        stats_box.setContentsMargins(0, 0, 0, 0)
-        stats_box.setSpacing(34)
-        for key, name in (("speed", "Speed"), ("eta", "Time left"), ("size", "Copied"),
-                          ("files", "Files")):
-            col = QVBoxLayout()
-            col.setSpacing(0)
-            col.addWidget(label(name, "statLabel"))
-            v = label("–", "statValue")
-            col.addWidget(v)
-            self.stats[key] = v
-            stats_box.addLayout(col)
-        stats_box.addStretch(1)
-        self.stats_widget = QWidget()
-        self.stats_widget.setStyleSheet("background: transparent;")
-        self.stats_widget.setLayout(stats_box)
-        lay.addWidget(self.stats_widget)
+        mid.addLayout(head)
 
         self.detail = QWidget()
         self.detail.setStyleSheet("background: transparent;")
         dl = QVBoxLayout(self.detail)
-        dl.setContentsMargins(0, 4, 0, 0)
-        dl.setSpacing(8)
+        dl.setContentsMargins(0, 8, 0, 0)
+        dl.setSpacing(6)
         lane = QHBoxLayout()
-        lane.setSpacing(8)
-        lane.addWidget(label("From", "laneLabel"))
+        lane.setSpacing(6)
+        self.lane_icons = [QLabel(), QLabel(), QLabel()]
+        for ic in self.lane_icons:
+            ic.setFixedSize(16, 16)
+            ic.setStyleSheet("background: transparent;")
+        lane.addWidget(self.lane_icons[0])
         self.from_lbl = ElideLabel("", "lanePath")
         lane.addWidget(self.from_lbl, 1)
-        lane.addWidget(label("→", "laneLabel"))
-        lane.addWidget(label("To", "laneLabel"))
+        lane.addWidget(self.lane_icons[1])
+        lane.addWidget(self.lane_icons[2])
         self.to_lbl = ElideLabel("", "lanePath")
         lane.addWidget(self.to_lbl, 1)
         dl.addLayout(lane)
@@ -733,13 +761,66 @@ class MainWindow(QMainWindow):
         self.file_bar.setObjectName("fileBar")
         self.file_bar.setRange(0, 1000)
         dl.addWidget(self.file_bar)
-        lay.addWidget(self.detail)
+        mid.addWidget(self.detail)
 
-        self.total_bar = QProgressBar()
+        # Shown when nothing has been copied yet: the quickest ways to start.
+        self.quick = QWidget()
+        self.quick.setStyleSheet("background: transparent;")
+        ql = QHBoxLayout(self.quick)
+        ql.setContentsMargins(0, 10, 0, 0)
+        ql.setSpacing(8)
+        for icon, text, slot in (("file", "Add files", self.add_files),
+                                 ("folder", "Add folder", self.add_folder),
+                                 ("paste", "Paste from Explorer", self.paste_from_clipboard)):
+            b = IconButton(icon, text)
+            b.clicked.connect(slot)
+            ql.addWidget(b)
+        ql.addStretch(1)
+        mid.addWidget(self.quick)
+        mid.addStretch(1)
+        top.addLayout(mid, 1)
+
+        right = QVBoxLayout()
+        right.setSpacing(8)
+        self.graph = SpeedGraph()
+        right.addWidget(self.graph, 1)
+        ctl = QHBoxLayout()
+        ctl.setSpacing(6)
+        for b in (self.pause_btn, self.skip_btn, self.cancel_btn):
+            ctl.addWidget(b, 1)
+        right.addLayout(ctl)
+        self.right_col = QWidget()
+        self.right_col.setStyleSheet("background: transparent;")
+        self.right_col.setFixedWidth(290)
+        self.right_col.setLayout(right)
+        top.addWidget(self.right_col)
+        lay.addLayout(top)
+
+        self.stats = {}
+        self.stats_widget = QWidget()
+        self.stats_widget.setStyleSheet("background: transparent;")
+        stats_box = QHBoxLayout(self.stats_widget)
+        stats_box.setContentsMargins(0, 0, 0, 0)
+        stats_box.setSpacing(10)
+        for key, name in (("speed", "Speed"), ("eta", "Time left"), ("size", "Copied"),
+                          ("files", "Files"), ("problems", "Problems")):
+            tile = Tile(name)
+            self.stats[key] = tile
+            stats_box.addWidget(tile, 1)
+        lay.addWidget(self.stats_widget)
+
+        self.total_bar = QProgressBar()  # thin overall bar under the tiles
         self.total_bar.setObjectName("totalBar")
         self.total_bar.setRange(0, 1000)
         lay.addWidget(self.total_bar)
+        self.pct_lbl = self.ring  # kept for _set_mode
         return self.hero
+
+    def _refresh_lane_icons(self):
+        t = theme.current
+        for lbl, name, col in zip(self.lane_icons, ("folder", "arrow", "folder"),
+                                  (t["muted"], t["faint"], t["copy"])):
+            lbl.setPixmap(make_icon(name, col, 16).pixmap(16, 16))
 
     # ------------------------------------------------------------------ pages
     def _page(self, title: str, sub: str) -> tuple[QWidget, QVBoxLayout]:
@@ -767,9 +848,9 @@ class MainWindow(QMainWindow):
         zl.addWidget(self.sources, 1)
         tools = QHBoxLayout()
         tools.setSpacing(6)
-        for text, slot in [("Add files…", self.add_files), ("Add folder…", self.add_folder),
-                           ("Paste", self.paste_from_clipboard)]:
-            b = QPushButton(text)
+        for icon, text, slot in [("file", "Add files…", self.add_files), ("folder", "Add folder…", self.add_folder),
+                                 ("paste", "Paste", self.paste_from_clipboard)]:
+            b = IconButton(icon, text)
             b.clicked.connect(slot)
             tools.addWidget(b)
         tools.addStretch(1)
@@ -794,15 +875,13 @@ class MainWindow(QMainWindow):
         self.dest.setCurrentText("")
         self.dest.editTextChanged.connect(self._update_buttons)
         row.addWidget(self.dest, 1)
-        browse = QPushButton("Browse…")
+        browse = IconButton("folder", "Browse…")
         browse.clicked.connect(self.browse_dest)
         row.addWidget(browse)
         row.addSpacing(10)
-        self.move_btn = QPushButton("Move")
-        self.move_btn.setObjectName("moveBtn")
+        self.move_btn = IconButton("arrow", "Move", "moveBtn", tone="accent_text")
         self.move_btn.clicked.connect(lambda: self.start(move=True))
-        self.copy_btn = QPushButton("Copy")
-        self.copy_btn.setObjectName("copyBtn")
+        self.copy_btn = IconButton("transfer", "Copy", "copyBtn", tone="accent_text")
         self.copy_btn.clicked.connect(lambda: self.start(move=False))
         row.addWidget(self.move_btn)
         row.addWidget(self.copy_btn)
@@ -818,7 +897,7 @@ class MainWindow(QMainWindow):
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.table.verticalHeader().hide()
-        self.table.verticalHeader().setDefaultSectionSize(30)
+        self.table.verticalHeader().setDefaultSectionSize(34)
         self.table.setShowGrid(False)
         self.table.setAlternatingRowColors(True)
         self.table.setWordWrap(False)
@@ -828,9 +907,12 @@ class MainWindow(QMainWindow):
         hh = self.table.horizontalHeader()
         hh.setHighlightSections(False)
         hh.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        for col, width in enumerate([110, 220, 80, 120, 200]):
+        for col, width in enumerate([118, 230, 84, 120, 200]):
             self.table.setColumnWidth(col, width)
         hh.setStretchLastSection(True)
+        hh.setSectionResizeMode(4, QHeaderView.Stretch)
+        hh.setSectionResizeMode(5, QHeaderView.Stretch)
+        self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self.queue_menu)
         self.table.doubleClicked.connect(self._open_row)
@@ -945,10 +1027,15 @@ class MainWindow(QMainWindow):
         self.set_finish = QComboBox()
         self.set_finish.addItems(["Show a notification", "Do nothing", "Close the window"])
         self.set_finish.setCurrentIndex(int(self.store.value("when_finished", 0)))
+        self.set_paste_view = QComboBox()
+        self.set_paste_view.addItems(["Small progress window (corner of the screen)",
+                                      "The full SwiftCopy window", "Nothing - just the tray icon"])
+        self.set_paste_view.setCurrentIndex(int(self.store.value("paste_view", 0)))
         rows = [("When a file already exists", self.set_collision),
                 ("When a file can't be copied", self.set_error),
                 ("Retries", self.set_retries), ("Copy buffer", self.set_buffer),
-                ("Speed limit", self.set_speed), ("When everything is done", self.set_finish)]
+                ("Speed limit", self.set_speed), ("When everything is done", self.set_finish),
+                ("Ctrl+V in Explorer shows", self.set_paste_view)]
         for r, (text, wdg) in enumerate(rows):
             form.addWidget(label(text), r, 0)
             form.addWidget(wdg, r, 1)
@@ -961,7 +1048,8 @@ class MainWindow(QMainWindow):
         gl.addWidget(self.set_verify)
         gl.addWidget(self.set_times)
         lay.addWidget(g)
-        for wdg in (self.set_collision, self.set_error, self.set_buffer, self.set_finish):
+        for wdg in (self.set_collision, self.set_error, self.set_buffer, self.set_finish,
+                    self.set_paste_view):
             wdg.currentIndexChanged.connect(self._apply_settings)
         for wdg in (self.set_retries, self.set_speed):
             wdg.valueChanged.connect(self._apply_settings)
@@ -1043,8 +1131,14 @@ class MainWindow(QMainWindow):
         self.hero.theme_changed()
         for c in getattr(self, "theme_cards", []):
             c.update()
-        for w in (self.pct_lbl, self.file_bar, self.total_bar):
+        for w in (self.file_bar, self.total_bar):
             repolish(w)
+        for b in self.findChildren(IconButton):
+            b.refresh_icon()
+        self._refresh_lane_icons()
+        self.ring.update()
+        self.graph.update()
+        self.mini.theme_changed()
         theme.dark_title_bar(self, theme.current["dark"])
         self.table.viewport().update()
         self.sources.viewport().update()
@@ -1098,6 +1192,7 @@ class MainWindow(QMainWindow):
         st.setValue("verify", s.verify)
         st.setValue("keep_timestamps", s.keep_timestamps)
         st.setValue("when_finished", self.set_finish.currentIndex())
+        st.setValue("paste_view", self.set_paste_view.currentIndex())
 
     def _apply_integration(self, fn, on: bool):
         try:
@@ -1199,8 +1294,19 @@ class MainWindow(QMainWindow):
             return
         self.engine.add_job(paths, dest, move=move)
         self.go(1)
-        self.showNormal()
-        self.raise_()
+        view = int(self.store.value("paste_view", 0))
+        if self.isVisible() and not self.isMinimized() and self.isActiveWindow():
+            return  # already looking at SwiftCopy - the queue shows it
+        if view == 1:
+            self.bring_to_front()
+        elif view == 0:
+            self.mini.show_for_paste()
+            QTimer.singleShot(0, self.tick)
+
+    def _open_from_mini(self):
+        self.mini.hide()
+        self.go(1)
+        self.bring_to_front()
 
     def set_sources(self, paths, dest=None, move=False, autostart=False):
         self.go(0)
@@ -1327,7 +1433,8 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------------- tick
     def _set_mode(self, mode: str):
-        for w in (self.pct_lbl, self.file_bar, self.total_bar):
+        self._mode = mode
+        for w in (self.file_bar, self.total_bar):
             if w.property("mode") != mode:
                 w.setProperty("mode", mode)
                 repolish(w)
@@ -1335,6 +1442,10 @@ class MainWindow(QMainWindow):
     def tick(self):
         snap = self.engine.snapshot()
         running = self.engine.is_running
+        if running and not self._was_running:
+            self.graph.clear()  # a fresh run gets a fresh speed graph
+        if self.mini.isVisible():
+            self.mini.update_from(snap, running, self.engine.is_paused, self.engine.last_summary or {})
         if not self.isVisible() or self.isMinimized():
             # Hidden in the tray: skip all drawing work, just keep the essentials going.
             if self.tray:
@@ -1360,27 +1471,35 @@ class MainWindow(QMainWindow):
         frac = done / total if total else 0.0
         cur = snap["current"]
         pending = self.engine.pending_count()
-        self.hero.busy = running and not self.engine.is_paused
+        paused = self.engine.is_paused
+        self.hero.busy = running and not paused
+        self.stats["problems"].setText(f"{snap['errors']:,}" if snap["errors"] else "None")
+        self.stats["problems"].setProperty("bad", bool(snap["errors"]))
 
         if running:
             moving = cur is not None and cur.move
-            self._set_mode("move" if moving else "copy")
-            self.pct_lbl.setText(f"{frac * 100:.0f}%")
-            self.pct_lbl.show()
+            mode = "move" if moving else "copy"
+            self._set_mode(mode)
+            self.graph.add(snap["speed"], mode, paused)
+            self.graph.show()
+            self.quick.hide()
             state = snap["state"]
             verb = "Moving" if moving else "Copying"
+            self.kicker.setText(("MOVE" if moving else "COPY") + (" · PAUSED" if paused else ""))
             if state == "Copying":
-                state = verb
-            self.title_lbl.setText(f"{state} {snap['files_done'] + 1 if cur else snap['files_done']:,} "
-                                   f"of {snap['files_total']:,} files" if state in ("Copying", "Moving")
-                                   else state)
-            self.sub_lbl.setText((f"Into {os.path.basename(os.path.dirname(cur.dst)) or cur.dst}"
-                                  if cur is not None else "")
-                                 + (f"   ({snap['errors']} problem(s) so far)" if snap["errors"] else ""))
+                n = snap["files_done"] + (1 if cur is not None and not cur.is_dir else 0)
+                self.title_lbl.setText(f"{verb} file {min(max(n, 1), max(snap['files_total'], 1)):,} "
+                                       f"of {snap['files_total']:,}")
+            else:
+                self.title_lbl.setText(state)
+            self.sub_lbl.setText(f"Into {os.path.basename(os.path.dirname(cur.dst)) or cur.dst}"
+                                 if cur is not None else "Getting the file list ready…")
+            self.ring.set(frac, mode, format_eta(snap["eta"]) + " left" if snap["eta"] else "",
+                          busy=not paused)
             self.stats["speed"].setText(f"{format_size(snap['speed'])}/s" if snap["speed"] else "–")
             self.stats["eta"].setText(format_eta(snap["eta"]))
-            self.stats["size"].setText(f"{format_size(done)} of {format_size(total)}")
-            self.stats["files"].setText(f"{snap['files_done']:,} of {snap['files_total']:,}")
+            self.stats["size"].setText(f"{format_size(done)} / {format_size(total)}")
+            self.stats["files"].setText(f"{snap['files_done']:,} / {snap['files_total']:,}")
             self.stats_widget.show()
             self.total_bar.show()
             self.total_bar.setValue(int(frac * 1000))
@@ -1402,38 +1521,52 @@ class MainWindow(QMainWindow):
                 self.detail.hide()
         else:
             self.detail.hide()
-            self.stats_widget.hide()
             if snap["files_total"]:
-                self.total_bar.show()
-                self.total_bar.setValue(int(frac * 1000))
+                self.quick.hide()
+                self.stats_widget.show()
+                self.total_bar.hide()
+                self.graph.setVisible(len(self.graph.data) > 1)
+                self.stats["speed"].setText("–")
+                self.stats["eta"].setText("–")
+                self.stats["size"].setText(format_size(done))
+                self.stats["files"].setText(f"{snap['files_done']:,} / {snap['files_total']:,}")
+                secs = summary.get("seconds") or 0
+                took = f" in {format_eta(secs)}" if secs >= 1 else ""
                 if summary.get("cancelled"):
                     self._set_mode("copy")
-                    self.pct_lbl.setText(f"{frac * 100:.0f}%")
+                    self.kicker.setText("STOPPED")
+                    self.ring.set(frac, "copy", "stopped")
                     self.title_lbl.setText("Stopped")
                     self.sub_lbl.setText(f"{snap['files_done']:,} of {snap['files_total']:,} files finished "
                                          "before you cancelled.")
                 elif snap["errors"]:
                     self._set_mode("move")
-                    self.pct_lbl.setText(f"{frac * 100:.0f}%")
+                    self.kicker.setText("FINISHED")
+                    self.ring.set(frac, "bad", "problems")
                     self.title_lbl.setText("Finished with problems")
                     self.sub_lbl.setText(f"{snap['errors']} file(s) couldn't be copied. "
                                          "Open Problems to see why and retry.")
                 else:
                     self._set_mode("done")
-                    self.pct_lbl.setText("100%")
+                    self.kicker.setText("FINISHED")
+                    self.ring.set(1.0, "done", "all done")
                     self.title_lbl.setText("All done")
-                    self.sub_lbl.setText(f"{snap['files_done']:,} files, {format_size(total)}.")
-                self.pct_lbl.show()
+                    self.sub_lbl.setText(f"{snap['files_done']:,} files, {format_size(total)}{took}.")
             else:
                 self.total_bar.hide()
-                self.pct_lbl.hide()
-                self.title_lbl.setText("Ready")
-                self.sub_lbl.setText("Copy files in File Explorer and press Ctrl+V, or add them below."
+                self.stats_widget.hide()
+                self.graph.hide()
+                self.quick.setVisible(self.stack.currentIndex() != 0)
+                self.kicker.setText("READY")
+                self.ring.set(0, "copy", idle=True)
+                self.title_lbl.setText("Ready when you are")
+                self.sub_lbl.setText("Copy files in File Explorer and press Ctrl+V, or start here."
                                      if self.paste_hook.active else
                                      ("Add files below, or drop them on this window." if self.packaged else
                                       "Add files below, or right-click a folder → Paste with SwiftCopy."))
 
-        self.pause_btn.setText("Resume" if self.engine.is_paused else "Pause")
+        self.pause_btn.setText("Resume" if paused else "Pause")
+        self.pause_btn.set_icon_name("play" if paused else "pause")
         for b in (self.pause_btn, self.skip_btn, self.cancel_btn):
             b.setVisible(running)
         self.skip_btn.setEnabled(cur is not None)
@@ -1446,15 +1579,18 @@ class MainWindow(QMainWindow):
         self.nav[1].set_badge(pending + (1 if running and cur is not None and cur.status not in FINAL_STATES else 0))
         self.nav[2].set_badge(snap["errors"], bad=True)
         if integration.IS_WIN:
-            name = "hookOn" if self.paste_hook.active else "sideNote"
+            name = "hookOn" if self.paste_hook.active else "hookOff"
             if self.hook_lbl.objectName() != name:
                 self.hook_lbl.setObjectName(name)
-                self.hook_lbl.setText("● Ctrl+V in Explorer uses SwiftCopy" if self.paste_hook.active
-                                      else "Ctrl+V takeover is off")
+                self.hook_lbl.setText("●  Ctrl+V takeover on" if self.paste_hook.active
+                                      else "○  Ctrl+V takeover off")
+                self.hook_sub.setText("Pastes in File Explorer use SwiftCopy." if self.paste_hook.active
+                                      else "Turn it on in Settings.")
                 repolish(self.hook_lbl)
         else:
-            self.hook_lbl.hide()
+            self.status_pill.hide()
 
+        self.right_col.setVisible(running or self.graph.isVisibleTo(self.right_col))
         self.setWindowTitle(f"{frac * 100:.0f}% · {APP_NAME}" if running else APP_NAME)
         if self.stack.currentIndex() == 3:
             self._update_hook_status()
@@ -1517,7 +1653,7 @@ class MainWindow(QMainWindow):
             msg += f", {s['cancelled']} cancelled"
         self.statusBar().showMessage(msg, 15000)
         choice = self.set_finish.currentIndex()
-        if choice == 0 and self.tray and not self.isActiveWindow():
+        if choice == 0 and self.tray and not self.isActiveWindow() and not self.mini.isVisible():
             self.tray.showMessage(APP_NAME, msg, QSystemTrayIcon.Information, 6000)
         elif choice == 2 and not s["errors"] and not self.engine.items_pending():
             self.close()
@@ -1564,6 +1700,7 @@ class MainWindow(QMainWindow):
             self.engine.cancel_all()
             self.engine.wait(5)
         self.paste_hook.uninstall()
+        self.mini.hide()
         if self.tray:
             self.tray.hide()
         e.accept()

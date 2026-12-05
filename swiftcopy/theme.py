@@ -30,30 +30,40 @@ BASE = dict(
 
 THEMES: dict[str, dict] = {}
 
-THEMES["dark"] = dict(BASE, label="Midnight", dark=True,
-    bg="#131B2C", bg_bg="#131B2C",
-    side_bg="#0E1522", side_text="#E7EDF7", side_muted="#8D9BB4",
-    side_hover_bg="#1C2740", side_checked_bg="#1D3157", side_checked_text="#FFFFFF",
-    panel="#1A2438", panel_bg="#1A2438", hero_bg="#1A2438", border="#2B3954",
-    text="#E7EDF7", muted="#8D9BB4", faint="#5D6B86", line="#2B3954", input="#152035",
-    btn_bg="#223049", btn_hover_bg="#2A3A57", btn_border="#33435F", btn_text="#E7EDF7",
-    copy="#4C8DFF", copy_bg="#4C8DFF", copy_hover_bg="#3B7BEF",
-    move="#F0A23B", move_bg="#F0A23B", move_hover_bg="#DC8F27", accent_text="#FFFFFF",
-    track_bg="#26334D", chunk_copy_bg="#4C8DFF", chunk_move_bg="#F0A23B", chunk_done_bg="#2CC49F",
-    sel="#24406E", sel_text="#FFFFFF", ok="#2CC49F", bad="#FF6B6B", header_bg="#1A2438",
+THEMES["dark"] = dict(BASE, label="Midnight", dark=True, radius=10,
+    bg="#0D1220", bg_bg=_lg((0, "#111829"), (1, "#0B0F1B")),
+    side_bg="#0A0E19", side_text="#E6EBF5", side_muted="#7F8BA6",
+    side_hover_bg="#151C2E", side_checked_bg=_lg((0, "#22306B"), (1, "#1A2554"), vertical=False),
+    side_checked_text="#FFFFFF",
+    panel="#141B2D", panel_bg="#141B2D", hero_bg=_lg((0, "#182138"), (1, "#121A2C")), border="#232D45",
+    text="#E6EBF5", muted="#8994AC", faint="#56617A", line="#252F48", input="#10172A",
+    btn_bg="#1B2337", btn_hover_bg="#232D47", btn_border="#2C3752", btn_text="#E6EBF5",
+    copy="#6C8CFF", copy_bg=_lg((0, "#7B6CFF"), (1, "#4C9DFF"), vertical=False),
+    copy_hover_bg=_lg((0, "#8E81FF"), (1, "#62AAFF"), vertical=False),
+    move="#FFA53D", move_bg=_lg((0, "#FF8A3D"), (1, "#FFB547"), vertical=False),
+    move_hover_bg=_lg((0, "#FF9A55"), (1, "#FFC163"), vertical=False), accent_text="#FFFFFF",
+    track_bg="#1C2438", chunk_copy_bg=_lg((0, "#7B6CFF"), (1, "#4C9DFF"), vertical=False),
+    chunk_move_bg=_lg((0, "#FF8A3D"), (1, "#FFB547"), vertical=False),
+    chunk_done_bg=_lg((0, "#22C55E"), (1, "#2DD4BF"), vertical=False),
+    sel="#24305A", sel_text="#FFFFFF", ok="#2DD4A0", bad="#FF6B7A", header_bg="#141B2D",
 )
 
-THEMES["light"] = dict(BASE, label="Daylight", dark=False,
-    bg="#F3F5F9", bg_bg="#F3F5F9",
-    side_bg="#E8ECF3", side_text="#18212F", side_muted="#5E6B80",
-    side_hover_bg="#DCE2EC", side_checked_bg="#D6E4FF", side_checked_text="#0F2A66",
-    panel="#FFFFFF", panel_bg="#FFFFFF", hero_bg="#FFFFFF", border="#DCE2EC",
-    text="#18212F", muted="#5E6B80", faint="#98A3B6", line="#DCE2EC", input="#FFFFFF",
-    btn_bg="#FFFFFF", btn_hover_bg="#F1F4F9", btn_border="#CFD7E3", btn_text="#18212F",
-    copy="#2F6FEB", copy_bg="#2F6FEB", copy_hover_bg="#245FD6",
-    move="#D9831A", move_bg="#D9831A", move_hover_bg="#C27313", accent_text="#FFFFFF",
-    track_bg="#E3E8F0", chunk_copy_bg="#2F6FEB", chunk_move_bg="#D9831A", chunk_done_bg="#12A07D",
-    sel="#D6E4FF", sel_text="#0F2A66", ok="#12A07D", bad="#E04848", header_bg="#FFFFFF",
+THEMES["light"] = dict(BASE, label="Daylight", dark=False, radius=10,
+    bg="#F4F6FB", bg_bg=_lg((0, "#F7F8FC"), (1, "#EEF1F8")),
+    side_bg="#FFFFFF", side_text="#1B2333", side_muted="#6A7489",
+    side_hover_bg="#F0F3FA", side_checked_bg=_lg((0, "#E8EAFF"), (1, "#E2EEFF"), vertical=False),
+    side_checked_text="#3B2FC9",
+    panel="#FFFFFF", panel_bg="#FFFFFF", hero_bg="#FFFFFF", border="#E1E6F0",
+    text="#1B2333", muted="#5E6A80", faint="#9AA4B8", line="#E3E8F1", input="#FFFFFF",
+    btn_bg="#FFFFFF", btn_hover_bg="#F3F5FA", btn_border="#D5DCE8", btn_text="#1B2333",
+    copy="#5B5BF0", copy_bg=_lg((0, "#6A4DF4"), (1, "#3B82F6"), vertical=False),
+    copy_hover_bg=_lg((0, "#5B3DE6"), (1, "#2F74E8"), vertical=False),
+    move="#E07B16", move_bg=_lg((0, "#F26B1D"), (1, "#F59E0B"), vertical=False),
+    move_hover_bg=_lg((0, "#E25E12"), (1, "#E89008"), vertical=False), accent_text="#FFFFFF",
+    track_bg="#E8ECF4", chunk_copy_bg=_lg((0, "#6A4DF4"), (1, "#3B82F6"), vertical=False),
+    chunk_move_bg=_lg((0, "#F26B1D"), (1, "#F59E0B"), vertical=False),
+    chunk_done_bg=_lg((0, "#16A34A"), (1, "#14B8A6"), vertical=False),
+    sel="#E4E6FF", sel_text="#2A1FA8", ok="#0F9F6E", bad="#E0384B", header_bg="#FFFFFF",
 )
 
 THEMES["xp"] = dict(BASE, label="Windows XP", dark=False, font="Tahoma", display="Trebuchet MS",
@@ -252,6 +262,8 @@ def stylesheet(t: dict, icons: dict) -> str:
     display = _font_stack(t["display"], t["mono"])
     seg = "width: 9px; margin: 1px;" if t["segmented"] else ""
     check_bg = t["input"] if t["segmented"] else t["copy"]
+    tile_bg = "rgba(255,255,255,10)" if t["dark"] else "rgba(20,30,60,6)"
+    pill_bg = "rgba(255,255,255,12)" if t["dark"] or t["segmented"] else "rgba(20,30,60,5)"
     return f"""
 * {{ font-family: {font}; font-size: {t['size']}pt; color: {t['text']}; outline: 0; }}
 QMainWindow, QDialog, QMessageBox {{ background: {t['bg_bg']}; }}
@@ -341,9 +353,9 @@ QTableCornerButton::section {{ background: transparent; border: none; }}
 
 QProgressBar {{ background: {t['track_bg']}; border: 1px solid {t['line'] if (t['segmented'] or not t['dark']) else 'transparent'};
     border-radius: {min(r, 3)}px; max-height: 8px; min-height: 8px; color: transparent; }}
-QProgressBar#totalBar {{ border-radius: {min(r, 7)}px; max-height: 16px; min-height: 16px; }}
+QProgressBar#totalBar {{ border-radius: {min(r, 3)}px; max-height: 6px; min-height: 6px; }}
 QProgressBar::chunk {{ background: {t['chunk_copy_bg']}; border-radius: {min(r, 3)}px; {seg} }}
-QProgressBar#totalBar::chunk {{ border-radius: {min(r, 6)}px; }}
+QProgressBar#totalBar::chunk {{ border-radius: {min(r, 3)}px; }}
 QProgressBar[mode="move"]::chunk {{ background: {t['chunk_move_bg']}; }}
 QProgressBar[mode="done"]::chunk {{ background: {t['chunk_done_bg']}; }}
 
@@ -360,6 +372,26 @@ QMenu::item {{ padding: 6px 18px; border-radius: {r}px; }}
 QMenu::item:selected {{ background: {t['sel']}; color: {t['sel_text']}; }}
 QMenu::separator {{ height: 1px; background: {t['line']}; margin: 4px 6px; }}
 QStatusBar {{ background: transparent; color: {t['muted']}; }}
+
+QLabel#kicker {{ color: {t['copy']}; font-size: {t['size'] - 1.5}pt; font-weight: 700;
+    letter-spacing: 1px; background: transparent; }}
+QFrame#tile {{ background: {tile_bg}; border: 1px solid {t['line']}; border-radius: {r2}px; }}
+QFrame#tile QLabel {{ background: transparent; }}
+QLabel#tileCap {{ color: {t['muted']}; font-size: {t['size'] - 2}pt; font-weight: 700; letter-spacing: 1px; }}
+QLabel#tileValue {{ font-family: {display}; font-size: {t['size'] + 3}pt; }}
+QLabel#tileValue[bad="true"] {{ color: {t['bad']}; }}
+QFrame#statusPill {{ background: {pill_bg}; border: 1px solid {t['border'] if not t['segmented'] else t['side_muted']};
+    border-radius: {r2}px; }}
+QFrame#statusPill QLabel {{ background: transparent; }}
+QLabel#hookOff {{ color: {t['side_muted']}; font-size: {t['size'] - 1}pt; font-weight: 600; background: transparent; }}
+QFrame#miniCard {{ background: {t['hero_bg']}; border: 1px solid {t['border']}; border-radius: {r2 + 4}px; }}
+QFrame#miniCard QLabel {{ background: transparent; }}
+QLabel#miniTitle {{ font-family: {display}; font-size: {t['size'] + 2}pt; }}
+QLabel#miniFile {{ font-weight: 600; }}
+QLabel#miniRoute, QLabel#miniStats {{ color: {t['muted']}; font-size: {t['size'] - 1}pt; }}
+QPushButton#miniTool {{ background: transparent; border: 1px solid transparent; padding: 3px; min-height: 0;
+    min-width: 0; border-radius: {min(r, 6)}px; }}
+QPushButton#miniTool:hover {{ background: {t['btn_hover_bg']}; border-color: {t['line']}; }}
 QStatusBar QLabel {{ background: transparent; }}
 """
 

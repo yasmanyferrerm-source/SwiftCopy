@@ -7,6 +7,7 @@ Pure Python (no Qt). All copying happens on one worker thread; the UI reads
 from __future__ import annotations
 
 import collections
+import contextlib
 import hashlib
 import itertools
 import os
@@ -141,6 +142,10 @@ def is_inside(child: str, parent: str) -> bool:
         return os.path.commonpath([child, parent]) == parent
     except ValueError:  # different drives
         return False
+
+
+def _same_path(a: str, b: str) -> bool:
+    return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
 
 
 def source_name(src: str) -> str:
@@ -511,11 +516,21 @@ class CopyEngine:
 
     def _scan(self, job: Job) -> None:
         self._scanning = True
+        self._made_dirs.clear()  # folders may have been deleted since the last job
         try:
             for src in job.sources:
                 if self._cancel:
                     raise _CancelAll
                 target = os.path.join(job.dest, source_name(src))
+                if _same_path(os.path.dirname(src.rstrip("\\/")), job.dest) \
+                        and os.path.lexists(lp(src)):
+                    # Pasted into the folder it already lives in: a move does nothing,
+                    # a copy makes "Name (2)" next to it (like Windows does).
+                    if job.move:
+                        self._add(job, src, target, 0, is_dir=os.path.isdir(lp(src)),
+                                  status=Status.SKIPPED, error="Already in this folder")
+                        continue
+                    target = unique_name(target)
                 if not os.path.lexists(lp(src)):
                     self._add(job, src, target, 0, status=Status.ERROR, error="Source not found")
                     continue
@@ -782,7 +797,13 @@ class CopyEngine:
         buf = self._buffer()
         hasher = hashlib.blake2b(digest_size=32) if self.settings.verify else None
         try:
-            with open(lp(item.src), "rb", buffering=0) as fi, open(lp(part), "wb", buffering=0) as fo:
+            with contextlib.ExitStack() as files:
+                fi = files.enter_context(open(lp(item.src), "rb", buffering=0))
+                try:
+                    fo = files.enter_context(open(lp(part), "wb", buffering=0))
+                except FileNotFoundError:  # the folder vanished since we made it - make it again
+                    os.makedirs(lp(folder), exist_ok=True)
+                    fo = files.enter_context(open(lp(part), "wb", buffering=0))
                 st = os.fstat(fi.fileno())
                 while True:
                     self._check()
