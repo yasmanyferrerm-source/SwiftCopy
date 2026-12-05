@@ -364,3 +364,10 @@ def test_destination_deleted_between_jobs(tmp_path):
     run(e, [str(tmp_path / "src" / "a.txt")], str(tmp_path / "out" / "sub"))
     assert (tmp_path / "out" / "sub" / "a.txt").read_bytes() == b"1"
     assert not e.errors
+
+
+def test_passthrough_tag_never_matches_a_check_press_tag():
+    from swiftcopy import integration
+    from swiftcopy.hookhelper import CANARY_FAMILY
+    assert all((CANARY_FAMILY | (pid & 0xFFFF)) != integration.PASSTHROUGH_TAG
+               for pid in range(0, 1 << 20, 4))

@@ -337,7 +337,7 @@ class PasteHook:
         kernel32.GetModuleHandleW.restype = wintypes.HMODULE
 
         WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_TIMER = 13, 0x100, 0x101, 0x104, 0x113
-        VK_V, LLKHF_INJECTED, CF_HDROP = 0x56, 0x10, 15
+        VK_V, CF_HDROP = 0x56, 15
         VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN = 0x11, 0x10, 0x12, 0x5B, 0x5C
 
         def down(vk):
@@ -373,7 +373,7 @@ class PasteHook:
             try:
                 if n_code == 0:
                     kb = ctypes.cast(l_param, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
-                    if kb.vkCode == VK_V and not kb.flags & LLKHF_INJECTED:
+                    if kb.vkCode == VK_V and kb.dwExtraInfo != PASSTHROUGH_TAG:
                         if w_param in (WM_KEYDOWN, WM_SYSKEYDOWN):
                             if self._holding_v:
                                 return 1  # auto-repeat of a paste we already took
@@ -433,17 +433,26 @@ def _log(msg: str) -> None:
     log(msg)
 
 
+# Marks the Ctrl+V that SwiftCopy sends to hand a paste back to Explorer. Our hook skips
+# only keys carrying this tag. It used to skip every software-generated key, which also
+# skipped every key typed through remote-control apps (Splashtop, RustDesk, TeamViewer,
+# AnyDesk, Remote Desktop...) - so Ctrl+V never reached SwiftCopy on a PC used remotely.
+PASSTHROUGH_TAG = 0x5357_FFFE  # never equals a check-press tag: process ids are multiples of 4
+
+
 def send_native_paste() -> None:
     """Let Explorer do the paste itself (used when SwiftCopy can't, e.g. 'This PC')."""
     if not IS_WIN:
         return
     import ctypes
     kbd = ctypes.windll.user32.keybd_event
+    kbd.argtypes = [ctypes.c_ubyte, ctypes.c_ubyte, ctypes.c_ulong, ctypes.c_size_t]
     VK_CONTROL, VK_V, KEYUP = 0x11, 0x56, 0x2
-    kbd(VK_CONTROL, 0, 0, 0)
-    kbd(VK_V, 0, 0, 0)
-    kbd(VK_V, 0, KEYUP, 0)
-    kbd(VK_CONTROL, 0, KEYUP, 0)
+    # Tagged so our own keyboard watcher lets this one through to Explorer.
+    kbd(VK_CONTROL, 0, 0, PASSTHROUGH_TAG)
+    kbd(VK_V, 0, 0, PASSTHROUGH_TAG)
+    kbd(VK_V, 0, KEYUP, PASSTHROUGH_TAG)
+    kbd(VK_CONTROL, 0, KEYUP, PASSTHROUGH_TAG)
 
 
 def frozen() -> bool:

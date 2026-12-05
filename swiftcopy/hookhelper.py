@@ -245,7 +245,9 @@ class HookLoop:
                     if kb.vkCode == VK_F24 and kb.dwExtraInfo == self.tag:
                         self.canary_seen = True
                         return 1  # our own check press - nobody else needs to see it
-                    if kb.vkCode == VK_V and not kb.flags & LLKHF_INJECTED:
+                    # Any Ctrl+V counts - typed here or arriving through a remote-control
+                    # app - except the one we send ourselves to hand a paste to Explorer.
+                    if kb.vkCode == VK_V and kb.dwExtraInfo != integration.PASSTHROUGH_TAG:
                         if w_param in (WM_KEYDOWN, WM_SYSKEYDOWN):
                             if self.holding_v:
                                 return 1  # key repeat of a paste we already took

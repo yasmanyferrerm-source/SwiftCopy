@@ -55,8 +55,10 @@ Make it yours with seven themes: Midnight, Daylight, Windows XP, Windows Vista, 
 
 SwiftCopy works entirely on your PC. No account, no ads, no tracking, and it never connects to the internet.
 
-### What's new in this version (1.6.0)
+### What's new in this version (1.6.1)
 
+- Ctrl+V in File Explorer now goes to SwiftCopy when you use the PC through a remote-control
+  app (Remote Desktop, Splashtop, RustDesk, TeamViewer, AnyDesk and others)
 - A fresh new look: a progress ring, a live speed graph, stat tiles, icons throughout and
   colour-coded status in the queue, in all seven themes (Midnight and Daylight redesigned)
 - Ctrl+V in File Explorer now shows a small progress window in the corner of the screen
