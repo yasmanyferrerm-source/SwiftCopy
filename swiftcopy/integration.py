@@ -219,22 +219,52 @@ def explorer_folder(root_hwnd: int) -> tuple[str | None, str, str]:
                     path = str(w.Document.Folder.Self.Path)
                 except Exception:  # noqa: BLE001 - not a folder view
                     path = ""
-                matches.append((str(w.LocationName), path))
+                try:
+                    url = str(w.LocationURL or "")
+                except Exception:  # noqa: BLE001
+                    url = ""
+                matches.append((str(w.LocationName), path, url))
             except Exception:  # noqa: BLE001 - a window closing while we look
                 continue
     except Exception as e:  # noqa: BLE001
         return None, LOOKUP_FAILED, f"Shell.Application error: {e!r}"
     if not matches:
         return None, LOOKUP_FAILED, f"window not found among {seen} Explorer windows (title {title!r})"
-    name, path = matches[0]
+    name, raw, url = matches[0]
     if len(matches) > 1:  # Windows 11 tabs share one window; the title names the active tab
-        for n, p in matches:
+        for n, p, u in matches:
             if title == n or title.startswith(n + " - "):
-                name, path = n, p
+                name, raw, url = n, p, u
                 break
-    if path and os.path.isdir(path):
+    return classify_folder(name, raw, url)
+
+
+def classify_folder(name: str, raw: str, url: str = "", timeout: float = 4.0) -> tuple[str | None, str, str]:
+    """Decide whether SwiftCopy can paste into what an Explorer tab shows.
+
+    Shared folders count: '\\\\SERVER\\Share\\Folder', a mapped drive, or a share opened
+    through "Network" (Explorer may report those as '::{GUID}\\SERVER\\Share' or only as a
+    file:// address). The list of shares on a computer (\\\\SERVER) is not a folder."""
+    from . import netpath
+    path = netpath.folder_from_shell(raw, url)
+    if not path or netpath.is_unc_server_only(path):
+        return None, NOT_A_FOLDER, f"tab {name!r} is not a normal folder ({raw!r})"
+    if netpath.is_network(path):
+        # A slow or sleeping server can take 20+ s to answer; don't make Ctrl+V wait for
+        # that - SwiftCopy will wait for the share itself (and say so) if it's really gone.
+        found = netpath.reachable(path, timeout)
+        if found is False:
+            resolved = netpath.resolve(path)
+            if resolved != path and netpath.reachable(resolved, timeout):
+                return resolved, FOLDER_OK, f"tab {name!r} (network {resolved})"
+            return None, NOT_A_FOLDER, f"tab {name!r}: network folder {path!r} not found"
+        return path, FOLDER_OK, f"tab {name!r} (network{'' if found else ', slow to answer'})"
+    if os.path.isdir(path):
         return path, FOLDER_OK, f"tab {name!r}"
-    return None, NOT_A_FOLDER, f"tab {name!r} is not a normal folder ({path!r})"
+    resolved = netpath.resolve(path)  # a mapped drive this process can't see by its letter
+    if resolved != path and netpath.reachable(resolved, timeout):
+        return resolved, FOLDER_OK, f"tab {name!r} (mapped drive {resolved})"
+    return None, NOT_A_FOLDER, f"tab {name!r} is not a normal folder ({raw!r})"
 
 
 def _class_name(hwnd) -> str:

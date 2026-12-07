@@ -478,6 +478,9 @@ class MiniWindow(QFrame):
             state = snap["state"]
             self.title.setText(f"{verb} {snap['files_total']:,} files" if state in ("Copying",)
                                else state)
+            if state == "Waiting for network":
+                self.title.setToolTip(f"{snap.get('waiting_for', '')} isn't answering - "
+                                      "SwiftCopy carries on as soon as it's back")
             self.ring.set(frac, "move" if moving else "copy", format_eta(snap["eta"]),
                           busy=not paused)
             if cur is not None:

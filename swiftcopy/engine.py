@@ -1,8 +1,15 @@
 """Copy engine for SwiftCopy.
 
-Pure Python (no Qt). All copying happens on one worker thread; the UI reads
-`snapshot()` and `items` on a timer and answers questions through
-`answer_prompt()`.
+Pure Python (no Qt). Copying runs on one worker thread (plus short-lived helper threads
+for batches of small files); the UI reads `snapshot()` and `items` on a timer and answers
+questions through `answer_prompt()`.
+
+How a file is copied:
+- Windows' own copy routine (CopyFileExW) when available - the same engine as Explorer,
+  and copies between folders on the same server are done by the server itself.
+- SwiftCopy's own pipelined loop for big files crossing the network between two different
+  computers: it can pick up where it stopped if the connection drops.
+- Many small files are copied several at a time (big win on shared folders).
 """
 from __future__ import annotations
 
@@ -11,6 +18,7 @@ import contextlib
 import hashlib
 import itertools
 import os
+import queue
 import stat
 import threading
 import time
@@ -18,7 +26,17 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Callable, Optional
 
+from . import netpath
+
 PART_SUFFIX = ".swcpart"
+SMALL_FILE = 1024 * 1024            # files up to this size can be copied several at a time
+BATCH_FILES = 64
+BATCH_BYTES = 64 * 1024 * 1024
+RESUME_MIN = 64 * 1024 * 1024       # cross-network files this big use the resumable copy
+NET_BUFFER = 8 * 1024 * 1024        # chunk size for the resumable network copy
+NET_WAITS_PER_FILE = 5
+NET_POLL_S = 3.0                    # how often to look for a dropped share
+NET_SETTLE_S = 1.0                  # pause after it's back before carrying on
 
 
 # --------------------------------------------------------------------------- enums
@@ -61,6 +79,9 @@ class Settings:
     speed_limit_kbps: int = 0        # 0 = unlimited
     verify: bool = False
     keep_timestamps: bool = True
+    network_wait_s: int = 300        # wait this long for a dropped share to come back (0 = don't)
+    parallel_small: bool = True      # copy small files several at a time
+    fast_engine: bool = True         # use Windows' own copy routine when possible
 
 
 # ----------------------------------------------------------------------- data types
@@ -77,6 +98,7 @@ class TransferItem:
     error: str = ""
     done: int = 0
     final_dst: str = ""
+    resume_from: int = 0             # bytes already safely in the .swcpart file
 
 
 @dataclass
@@ -230,12 +252,14 @@ class CopyEngine:
         self._done_files = 0
         self._final_count = 0
         self._made_dirs: set = set()
-        self._buf: Optional[memoryview] = None
+        self._tls = threading.local()
+        self._count_lock = threading.Lock()
+        self.waiting_for = ""       # share we're waiting to come back ("" = not waiting)
 
     # ------------------------------------------------------------- public API
     def add_job(self, sources: list, dest: str, move: bool = False) -> int:
-        sources = [os.path.abspath(s) for s in sources if s]
-        job = Job(next(self._job_ids), sources, os.path.abspath(dest), move)
+        sources = [netpath.resolve(os.path.abspath(s)) for s in sources if s]
+        job = Job(next(self._job_ids), sources, netpath.resolve(os.path.abspath(dest)), move)
         with self._lock:
             self._jobs.append(job)
             if not self.is_running:
@@ -396,6 +420,8 @@ class CopyEngine:
         eta = remaining / speed if speed > 1 else None
         if self.prompt is not None:
             state = "Waiting for you"
+        elif self.waiting_for:
+            state = "Waiting for network"
         elif self._scanning:
             state = "Scanning"
         elif not self.is_running:
@@ -414,6 +440,7 @@ class CopyEngine:
             "eta": eta,
             "current": cur,
             "errors": len(self.errors),
+            "waiting_for": self.waiting_for,
         }
 
     # ---------------------------------------------------------------- worker
@@ -434,7 +461,11 @@ class CopyEngine:
                 if item is None:
                     break
                 try:
-                    self._process(item)
+                    batch = self._take_batch(item)
+                    if batch:
+                        self._run_batch(batch)
+                    else:
+                        self._process(item)
                 except _CancelAll:
                     if item.status not in FINAL_STATES:
                         self._set_final(item, Status.CANCELLED)
@@ -591,6 +622,7 @@ class CopyEngine:
             return
 
         attempts = 0
+        net_waits = 0
         while True:
             item.status = Status.COPYING
             item.done = 0
@@ -610,6 +642,11 @@ class CopyEngine:
             except _CancelAll:
                 raise
             except OSError as e:
+                if net_waits < NET_WAITS_PER_FILE and self._network_dropped(item, e):
+                    net_waits += 1
+                    if self._wait_for_network(item):
+                        continue  # the share is back: carry on (big files resume where they stopped)
+                item.resume_from = 0
                 action = self._handle_error(item, e, attempts)
                 attempts += 1
                 if action == "retry":
@@ -649,7 +686,9 @@ class CopyEngine:
         if not os.path.lexists(lp(dst)):
             return dst
         try:
-            same = os.path.samefile(lp(item.src), lp(dst))
+            a, b = os.stat(lp(item.src)), os.stat(lp(dst))
+            # Some network shares report file id 0 for everything: never call those "the same file".
+            same = a.st_ino != 0 and a.st_ino == b.st_ino and a.st_dev == b.st_dev
         except OSError:
             same = False
         if same:
@@ -731,11 +770,12 @@ class CopyEngine:
             time.sleep(min(0.05, left))
 
     def _count(self, n: int) -> None:
-        self._transferred += n
-        now = time.monotonic()
-        self._samples.append((now, self._transferred))
-        while self._samples and now - self._samples[0][0] > 3.0:
-            self._samples.popleft()
+        with self._count_lock:
+            self._transferred += n
+            now = time.monotonic()
+            self._samples.append((now, self._transferred))
+            while self._samples and now - self._samples[0][0] > 3.0:
+                self._samples.popleft()
 
     def _speed(self) -> float:
         s = list(self._samples)
@@ -769,93 +809,369 @@ class CopyEngine:
             self._made_dirs.add(folder)
 
     def _buffer(self) -> memoryview:
+        """This thread's copy buffer (small-file batches copy on several threads at once)."""
         size = max(64, self.settings.buffer_kb) * 1024
-        if self._buf is None or len(self._buf) != size:
-            self._buf = memoryview(bytearray(size))
-        return self._buf
+        buf = getattr(self._tls, "buf", None)
+        if buf is None or len(buf) != size:
+            buf = self._tls.buf = memoryview(bytearray(size))
+        return buf
 
     def _transfer(self, item: TransferItem, target: str) -> None:
         folder = os.path.dirname(target)
         self._ensure_dir(folder)
 
-        # Fast path: move on the same drive is just a rename.
-        if item.move and not self.settings.verify:
-            try:
-                same_drive = os.stat(lp(item.src)).st_dev == os.stat(lp(folder)).st_dev
-            except OSError:
-                same_drive = False
-            if same_drive:
-                self._check()
-                if os.path.lexists(lp(target)):
-                    _make_writable(target)
-                os.replace(lp(item.src), lp(target))
-                item.done = item.size
-                self._count(item.size)
-                return
+        # Fast path: a move on the same drive / share is just a rename.
+        if item.move and not self.settings.verify and self._try_rename(item, target, folder):
+            return
 
         part = target + PART_SUFFIX
-        buf = self._buffer()
-        hasher = hashlib.blake2b(digest_size=32) if self.settings.verify else None
         try:
-            with contextlib.ExitStack() as files:
-                fi = files.enter_context(open(lp(item.src), "rb", buffering=0))
-                try:
-                    fo = files.enter_context(open(lp(part), "wb", buffering=0))
-                except FileNotFoundError:  # the folder vanished since we made it - make it again
-                    os.makedirs(lp(folder), exist_ok=True)
-                    fo = files.enter_context(open(lp(part), "wb", buffering=0))
-                st = os.fstat(fi.fileno())
-                while True:
-                    self._check()
-                    n = fi.readinto(buf)
-                    if not n:
-                        break
-                    chunk = buf[:n]
-                    while chunk:  # unbuffered writes may be partial
-                        w = fo.write(chunk)
-                        chunk = chunk[w:]
-                    if hasher:
-                        hasher.update(buf[:n])
-                    item.done += n
-                    self._count(n)
-                    self._throttle(n)
-            if self.settings.keep_timestamps:
-                try:
-                    os.utime(lp(part), ns=(st.st_atime_ns, st.st_mtime_ns))
-                except OSError:
-                    pass
-            if os.path.lexists(lp(target)):
-                _make_writable(target)
-            os.replace(lp(part), lp(target))
-        except BaseException:
+            if self._use_native(item, target):
+                self._copy_native(item, part, target)
+                src_hash = None
+            else:
+                src_hash = self._copy_stream(item, part, target)
+            if self.settings.verify:
+                self._verify(item, part, src_hash)
+            self._finish(part, target)
+            item.resume_from = 0
+        except BaseException as e:
             self._made_dirs.discard(folder)  # e.g. the folder was deleted meanwhile
-            try:
-                if os.path.lexists(lp(part)):
-                    os.remove(lp(part))
-            except OSError:
-                pass
-            raise
-
-        if hasher:
-            item.status = Status.VERIFYING
-            check = hashlib.blake2b(digest_size=32)
-            with open(lp(target), "rb", buffering=0) as f:
-                while True:
-                    self._check()
-                    n = f.readinto(buf)
-                    if not n:
-                        break
-                    check.update(buf[:n])
-            if check.digest() != hasher.digest():
+            if not (item.resume_from and netpath.is_network_error(e)):
+                item.resume_from = 0
                 try:
-                    os.remove(lp(target))
+                    if os.path.lexists(lp(part)):
+                        _remove(part)
                 except OSError:
                     pass
-                raise OSError(5, "Verification failed: the copy does not match the original")
-            item.status = Status.COPYING
+            raise
 
         if item.move:
             _remove(item.src)
+
+    def _try_rename(self, item: TransferItem, target: str, folder: str) -> bool:
+        try:
+            same_drive = os.stat(lp(item.src)).st_dev == os.stat(lp(folder)).st_dev
+        except OSError:
+            same_drive = False
+        if not same_drive:
+            return False
+        self._check()
+        if os.path.lexists(lp(target)):
+            _make_writable(target)
+        try:
+            os.replace(lp(item.src), lp(target))
+        except OSError as e:
+            if netpath.is_not_same_device(e):
+                return False  # two shares on one disk look alike but can't rename - copy instead
+            raise
+        item.done = item.size
+        self._count(item.size)
+        return True
+
+    def _use_native(self, item: TransferItem, target: str) -> bool:
+        if not self.settings.fast_engine or item.resume_from or not netpath.native_available():
+            return False
+        if item.size >= RESUME_MIN and (netpath.is_network(item.src) or netpath.is_network(target)) \
+                and not netpath.same_server(item.src, target):
+            return False  # big file between two computers: use the copy that can resume
+        return True
+
+    def _copy_native(self, item: TransferItem, part: str, target: str) -> None:
+        if os.path.lexists(lp(part)):
+            _remove(part)  # leftover from an earlier attempt
+        last = [0]
+
+        def progress(done: int) -> None:
+            delta = done - last[0]
+            if delta > 0:
+                last[0] = done
+                item.done = min(done, item.size) if item.size else done
+                self._count(delta)
+                self._throttle(delta)
+            self._check()
+
+        network = netpath.is_network(item.src) or netpath.is_network(target)
+        netpath.native_copy(lp(item.src), lp(part), progress, size=item.size, network=network)
+        if not self.settings.keep_timestamps:
+            try:
+                os.utime(lp(part), None)
+            except OSError:
+                pass
+
+    def _copy_stream(self, item: TransferItem, part: str, target: str) -> Optional[bytes]:
+        """SwiftCopy's own copy loop. Returns the source's hash when it could compute it on
+        the way (verify on, not resumed). Keeps `item.resume_from` up to date so a dropped
+        network copy can continue later instead of starting over."""
+        network = netpath.is_network(item.src) or netpath.is_network(target)
+        offset = 0
+        if item.resume_from and os.path.lexists(lp(part)):
+            offset = min(item.resume_from, os.path.getsize(lp(part)))
+            offset -= offset % (1024 * 1024)  # step back to a whole MB to be safe
+        item.resume_from = offset
+        hasher = hashlib.blake2b(digest_size=32) if self.settings.verify and not offset else None
+        bufsize = NET_BUFFER if network else max(64, self.settings.buffer_kb) * 1024
+        with contextlib.ExitStack() as files:
+            fi = files.enter_context(open(lp(item.src), "rb", buffering=0))
+            mode = "r+b" if offset else "wb"
+            try:
+                fo = files.enter_context(open(lp(part), mode, buffering=0))
+            except FileNotFoundError:  # the folder vanished since we made it - make it again
+                os.makedirs(lp(os.path.dirname(part)), exist_ok=True)
+                offset, mode, item.resume_from = 0, "wb", 0
+                fo = files.enter_context(open(lp(part), mode, buffering=0))
+            if offset:
+                fi.seek(offset)
+                fo.seek(offset)
+                fo.truncate()
+            item.done = offset
+            st = os.fstat(fi.fileno())
+            if item.size > 4 * bufsize:
+                self._pump_pipelined(fi, fo, bufsize, item, hasher, track=network)
+            else:
+                self._pump(fi, fo, item, hasher, track=network)
+        if self.settings.keep_timestamps:
+            try:
+                os.utime(lp(part), ns=(st.st_atime_ns, st.st_mtime_ns))
+            except OSError:
+                pass
+        return hasher.digest() if hasher else None
+
+    def _wrote(self, item: TransferItem, n: int, track: bool) -> None:
+        item.done += n
+        if track:
+            item.resume_from = item.done
+        self._count(n)
+        self._throttle(n)
+
+    def _pump(self, fi, fo, item: TransferItem, hasher, track: bool) -> None:
+        buf = self._buffer()
+        while True:
+            self._check()
+            n = fi.readinto(buf)
+            if not n:
+                return
+            chunk = buf[:n]
+            while chunk:  # unbuffered writes may be partial
+                w = fo.write(chunk)
+                chunk = chunk[w:]
+            if hasher:
+                hasher.update(buf[:n])
+            self._wrote(item, n, track)
+
+    def _pump_pipelined(self, fi, fo, bufsize: int, item: TransferItem, hasher, track: bool) -> None:
+        """Read the next chunk while the last one is being written: on a network that
+        roughly doubles the speed when reading and writing go to different places."""
+        q: queue.Queue = queue.Queue(maxsize=3)
+        stop = threading.Event()
+
+        def put(x) -> bool:
+            while not stop.is_set():
+                try:
+                    q.put(x, timeout=0.1)
+                    return True
+                except queue.Full:
+                    continue
+            return False
+
+        def reader() -> None:
+            try:
+                while not stop.is_set():
+                    b = bytearray(bufsize)
+                    n = fi.readinto(b)
+                    if not n:
+                        put(None)
+                        return
+                    if not put((b, n)):
+                        return
+            except BaseException as e:  # noqa: BLE001 - handed to the writer to raise
+                put(e)
+
+        t = threading.Thread(target=reader, name="SwiftCopy-read", daemon=True)
+        t.start()
+        try:
+            while True:
+                self._check()
+                try:
+                    got = q.get(timeout=0.1)
+                except queue.Empty:
+                    continue
+                if got is None:
+                    return
+                if isinstance(got, BaseException):
+                    raise got
+                b, n = got
+                chunk = memoryview(b)[:n]
+                while chunk:
+                    w = fo.write(chunk)
+                    chunk = chunk[w:]
+                if hasher:
+                    hasher.update(memoryview(b)[:n])
+                self._wrote(item, n, track)
+        finally:
+            stop.set()
+            while t.is_alive():
+                try:
+                    q.get_nowait()
+                except queue.Empty:
+                    t.join(0.05)
+
+    def _hash_file(self, path: str) -> bytes:
+        h = hashlib.blake2b(digest_size=32)
+        buf = self._buffer()
+        with open(lp(path), "rb", buffering=0) as f:
+            while True:
+                self._check()
+                n = f.readinto(buf)
+                if not n:
+                    return h.digest()
+                h.update(buf[:n])
+
+    def _verify(self, item: TransferItem, part: str, src_hash: Optional[bytes]) -> None:
+        item.status = Status.VERIFYING
+        if src_hash is None:
+            src_hash = self._hash_file(item.src)
+        if self._hash_file(part) != src_hash:
+            try:
+                _remove(part)
+            except OSError:
+                pass
+            raise OSError(5, "Verification failed: the copy does not match the original")
+        item.status = Status.COPYING
+
+    def _finish(self, part: str, target: str) -> None:
+        """Rename the finished .swcpart to its real name. Antivirus or the search indexer
+        on a file server sometimes holds a brand-new file for a moment - wait that out."""
+        if os.path.lexists(lp(target)):
+            _make_writable(target)
+        for attempt in range(8):
+            try:
+                os.replace(lp(part), lp(target))
+                return
+            except PermissionError:
+                if attempt == 7:
+                    raise
+                time.sleep(0.25)
+
+    # ------------------------------------------------------- dropped network shares
+    def _network_dropped(self, item: TransferItem, exc: OSError) -> bool:
+        if self.settings.network_wait_s <= 0:
+            return False
+        if netpath.is_network_error(exc):
+            return True
+        for p in (item.src, item.dst):  # e.g. "path not found" because the share went away
+            if netpath.is_network(p) and not netpath.reachable(netpath.share_root(p), 3.0):
+                return True
+        return False
+
+    def _wait_for_network(self, item: TransferItem) -> bool:
+        """Wait (up to network_wait_s) for the shares this file uses to come back.
+        True = they're back, try again. Pause, Skip and Cancel keep working meanwhile."""
+        roots = sorted({netpath.share_root(p) for p in (item.src, item.dst) if netpath.is_network(p)})
+        if not roots:
+            roots = [os.path.dirname(item.src)]
+        deadline = time.monotonic() + self.settings.network_wait_s
+        self.waiting_for = ", ".join(roots)
+        try:
+            while True:
+                self._sleep(min(NET_POLL_S, max(deadline - time.monotonic(), 0.05)))
+                self._check()
+                if all(netpath.reachable(r, 5.0) for r in roots):
+                    self._sleep(NET_SETTLE_S)  # let the connection settle
+                    return True
+                if time.monotonic() >= deadline:
+                    return False
+        finally:
+            self.waiting_for = ""
+
+    # ------------------------------------------------------- small files in parallel
+    def _take_batch(self, first: TransferItem) -> list:
+        """A run of small waiting files (starting with `first`) to copy together, or []."""
+        st = self.settings
+        if not st.parallel_small or st.speed_limit_kbps > 0 or first.is_dir \
+                or first.size > SMALL_FILE:
+            return []
+        # While paused, leave the queue alone (it can still be reordered / trimmed) -
+        # `first` then waits as the current file, like a normal copy does.
+        if self.is_paused:
+            return []
+        batch, total = [], 0
+        with self._lock:
+            items = self.items
+            i = self._cursor
+            while i < len(items) and len(batch) < BATCH_FILES:
+                it = items[i]
+                i += 1
+                if it.status != Status.PENDING:
+                    continue
+                if it.is_dir or it.size > SMALL_FILE or total + it.size > BATCH_BYTES:
+                    break
+                batch.append(it)
+                total += it.size
+            if len(batch) < 2:
+                return []
+            for it in batch:
+                it.status = Status.COPYING
+                it.done = 0
+                it.error = ""
+        return batch
+
+    def _run_batch(self, batch: list) -> None:
+        network = any(netpath.is_network(p) for p in (batch[0].src, batch[0].dst))
+        workers = min(8 if network else 4, len(batch))
+        results = ["later"] * len(batch)
+        nxt = itertools.count()
+
+        def work() -> None:  # daemon threads: a paused batch never keeps the app from closing
+            while True:
+                i = next(nxt)
+                if i >= len(batch):
+                    return
+                results[i] = self._batch_one(batch[i])
+
+        threads = [threading.Thread(target=work, name="SwiftCopy-small", daemon=True)
+                   for _ in range(workers)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        if self._cancel or "cancel" in results:
+            raise _CancelAll
+        # Anything that needs a question or hit a problem goes through the normal path,
+        # one at a time (prompts, retries, waiting for the network...).
+        for it, r in zip(batch, results):
+            if r != "later":
+                continue
+            if self._cancel:
+                raise _CancelAll
+            with self._lock:
+                it.status = Status.PENDING
+                self._current = it
+            self._process(it)
+
+    def _batch_one(self, item: TransferItem) -> str:
+        try:
+            while not self._unpaused.wait(0.1):
+                if self._cancel:
+                    return "cancel"
+            if self._cancel:
+                return "cancel"
+            if os.path.lexists(lp(item.dst)):
+                return "later"  # already exists: follow the "file already exists" rules
+            with self._lock:
+                self._current = item
+            self._transfer(item, item.dst)
+            item.final_dst = item.dst
+            self._set_final(item, Status.DONE)
+            return "ok"
+        except _SkipFile:
+            self._set_final(item, Status.SKIPPED)
+            return "ok"
+        except _CancelAll:
+            return "cancel"
+        except Exception:  # noqa: BLE001 - retried one at a time with full error handling
+            item.done = 0
+            return "later"
 
     def _prune_moved_dirs(self) -> None:
         with self._lock:

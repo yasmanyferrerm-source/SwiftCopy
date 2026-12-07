@@ -1027,6 +1027,12 @@ class MainWindow(QMainWindow):
         self.set_finish = QComboBox()
         self.set_finish.addItems(["Show a notification", "Do nothing", "Close the window"])
         self.set_finish.setCurrentIndex(int(self.store.value("when_finished", 0)))
+        self.set_netwait = QComboBox()
+        for text, secs in [("Don't wait - treat it as an error", 0), ("1 minute", 60),
+                           ("5 minutes", 300), ("15 minutes", 900), ("1 hour", 3600)]:
+            self.set_netwait.addItem(text, secs)
+        idx = self.set_netwait.findData(s.network_wait_s)
+        self.set_netwait.setCurrentIndex(idx if idx >= 0 else 2)
         self.set_paste_view = QComboBox()
         self.set_paste_view.addItems(["Small progress window (corner of the screen)",
                                       "The full SwiftCopy window", "Nothing - just the tray icon"])
@@ -1034,7 +1040,9 @@ class MainWindow(QMainWindow):
         rows = [("When a file already exists", self.set_collision),
                 ("When a file can't be copied", self.set_error),
                 ("Retries", self.set_retries), ("Copy buffer", self.set_buffer),
-                ("Speed limit", self.set_speed), ("When everything is done", self.set_finish),
+                ("Speed limit", self.set_speed),
+                ("If a shared folder drops", self.set_netwait),
+                ("When everything is done", self.set_finish),
                 ("Ctrl+V in Explorer shows", self.set_paste_view)]
         for r, (text, wdg) in enumerate(rows):
             form.addWidget(label(text), r, 0)
@@ -1045,15 +1053,22 @@ class MainWindow(QMainWindow):
         self.set_verify.setChecked(s.verify)
         self.set_times = QCheckBox("Keep the original modified dates")
         self.set_times.setChecked(s.keep_timestamps)
+        self.set_fast = QCheckBox("Use Windows' fast copy engine (copies inside one server are "
+                                  "done by the server itself)")
+        self.set_fast.setChecked(s.fast_engine)
+        self.set_parallel = QCheckBox("Copy small files several at a time (much faster on shared folders)")
+        self.set_parallel.setChecked(s.parallel_small)
         gl.addWidget(self.set_verify)
         gl.addWidget(self.set_times)
+        gl.addWidget(self.set_fast)
+        gl.addWidget(self.set_parallel)
         lay.addWidget(g)
         for wdg in (self.set_collision, self.set_error, self.set_buffer, self.set_finish,
-                    self.set_paste_view):
+                    self.set_paste_view, self.set_netwait):
             wdg.currentIndexChanged.connect(self._apply_settings)
         for wdg in (self.set_retries, self.set_speed):
             wdg.valueChanged.connect(self._apply_settings)
-        for wdg in (self.set_verify, self.set_times):
+        for wdg in (self.set_verify, self.set_times, self.set_fast, self.set_parallel):
             wdg.toggled.connect(self._apply_settings)
 
         # Windows
@@ -1172,6 +1187,9 @@ class MainWindow(QMainWindow):
             speed_limit_kbps=get("speed_limit_kbps", d.speed_limit_kbps, int),
             verify=_truthy(st.value("verify", d.verify)),
             keep_timestamps=_truthy(st.value("keep_timestamps", d.keep_timestamps)),
+            network_wait_s=get("network_wait_s", d.network_wait_s, int),
+            parallel_small=_truthy(st.value("parallel_small", d.parallel_small)),
+            fast_engine=_truthy(st.value("fast_engine", d.fast_engine)),
         )
 
     def _apply_settings(self, *_):
@@ -1183,6 +1201,9 @@ class MainWindow(QMainWindow):
         s.speed_limit_kbps = self.set_speed.value()
         s.verify = self.set_verify.isChecked()
         s.keep_timestamps = self.set_times.isChecked()
+        s.network_wait_s = int(self.set_netwait.currentData())
+        s.parallel_small = self.set_parallel.isChecked()
+        s.fast_engine = self.set_fast.isChecked()
         st = self.store
         st.setValue("collision", s.collision.value)
         st.setValue("on_error", s.on_error.value)
@@ -1191,6 +1212,9 @@ class MainWindow(QMainWindow):
         st.setValue("speed_limit_kbps", s.speed_limit_kbps)
         st.setValue("verify", s.verify)
         st.setValue("keep_timestamps", s.keep_timestamps)
+        st.setValue("network_wait_s", s.network_wait_s)
+        st.setValue("parallel_small", s.parallel_small)
+        st.setValue("fast_engine", s.fast_engine)
         st.setValue("when_finished", self.set_finish.currentIndex())
         st.setValue("paste_view", self.set_paste_view.currentIndex())
 
@@ -1492,8 +1516,12 @@ class MainWindow(QMainWindow):
                                        f"of {snap['files_total']:,}")
             else:
                 self.title_lbl.setText(state)
-            self.sub_lbl.setText(f"Into {os.path.basename(os.path.dirname(cur.dst)) or cur.dst}"
-                                 if cur is not None else "Getting the file list ready…")
+            if state == "Waiting for network":
+                self.sub_lbl.setText(f"{snap['waiting_for']} isn't answering - "
+                                     "SwiftCopy carries on as soon as it's back")
+            else:
+                self.sub_lbl.setText(f"Into {os.path.basename(os.path.dirname(cur.dst)) or cur.dst}"
+                                     if cur is not None else "Getting the file list ready…")
             self.ring.set(frac, mode, format_eta(snap["eta"]) + " left" if snap["eta"] else "",
                           busy=not paused)
             self.stats["speed"].setText(f"{format_size(snap['speed'])}/s" if snap["speed"] else "–")

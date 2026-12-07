@@ -11,6 +11,9 @@ A file copy manager for Windows, in the spirit of SuperCopier / TeraCopy. One po
 - **Errors don't stop the whole transfer** — Ask, Retry then skip, Skip and log, or Cancel. Failed files show on the Errors tab; retry them in one click or save the log.
 - **Verify** (optional) — re-reads every copy and compares it with the original (BLAKE2 hash).
 - **Move** — instant rename on the same drive; copy-then-delete across drives; empty source folders are cleaned up.
+- **Shared folders** — works with `\\server\share` paths, mapped drives and shares opened through "Network" (Ctrl+V included).
+- **Fast** — uses Windows' own copy engine (CopyFileEx, the one Explorer uses); copies inside one server are done by the server itself (SMB server-side copy), so the data never crosses your network. Small files are copied several at a time.
+- **Survives network drops** — waits for a dropped shared folder to come back (Settings → "If a shared folder drops") and carries on; big files between two computers continue from where they stopped.
 - **Speed limit** and copy buffer size.
 - Keeps original modified dates; handles long paths (over 260 characters).
 - **Explorer integration** — drag and drop onto the window, paste files you copied in Explorer (Ctrl+V), and an optional **Send to → SwiftCopy** entry (Settings tab).
