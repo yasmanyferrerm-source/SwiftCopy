@@ -137,7 +137,7 @@ def test_missing_source_is_error(tmp_path):
 
 def test_error_prompt_skip(tmp_path, monkeypatch):
     s = write(str(tmp_path / "s" / "f.txt"))
-    e = CopyEngine()
+    e = CopyEngine(Settings(fast_engine=False))  # the fault is injected into SwiftCopy's own loop
     seen = []
 
     def handler(p):
@@ -160,7 +160,7 @@ def test_error_prompt_skip(tmp_path, monkeypatch):
 
 def test_error_retry_then_succeeds(tmp_path, monkeypatch):
     s = write(str(tmp_path / "s" / "f.txt"), b"ok")
-    e = CopyEngine(Settings(on_error=ErrorAction.RETRY, retries=3))
+    e = CopyEngine(Settings(on_error=ErrorAction.RETRY, retries=3, fast_engine=False))
     real_open = open
     fails = {"n": 2}
 

@@ -51,22 +51,27 @@ When a file already exists, choose to overwrite, overwrite only if newer, keep b
 
 Need extra safety? Turn on verification and SwiftCopy checks every copy against the original. Moving files on the same drive is instant, and empty folders are cleaned up after a move.
 
+Built for shared folders too: SwiftCopy uses Windows' own fast copy engine, lets the server copy files itself when they stay on one server, copies many small files at once, and if the network drops it waits for the shared folder to come back and continues where it stopped.
+
 Make it yours with seven themes: Midnight, Daylight, Windows XP, Windows Vista, Windows 7, Futuristic and Matrix (falling green code while you copy).
 
 SwiftCopy works entirely on your PC. No account, no ads, no tracking, and it never connects to the internet.
 
-### What's new in this version (1.6.1)
+### What's new in this version (1.7.0)
 
-- Ctrl+V in File Explorer now goes to SwiftCopy when you use the PC through a remote-control
-  app (Remote Desktop, Splashtop, RustDesk, TeamViewer, AnyDesk and others)
-- A fresh new look: a progress ring, a live speed graph, stat tiles, icons throughout and
-  colour-coded status in the queue, in all seven themes (Midnight and Daylight redesigned)
-- Ctrl+V in File Explorer now shows a small progress window in the corner of the screen
-  instead of opening the full window (you can change this in Settings)
-- Pasting a folder into the folder it's already in now makes "Folder (2)", like Windows does
-- The Ctrl+V watcher no longer resets itself over and over while an administrator window is
-  open, the screen is locked, or a remote session is disconnected
-- Fixed copies failing if a destination folder was deleted between two copies
+- Shared folders: Ctrl+V in a network folder (\\server\share, a mapped drive, or a share
+  opened through "Network") now goes to SwiftCopy too
+- Much faster copying: SwiftCopy now uses Windows' own copy engine, and copies between two
+  folders on the same server are done by the server itself, so the files never travel over
+  your network
+- Many small files (photos, documents) are copied several at a time - a big speed-up on
+  shared folders
+- If the network drops, SwiftCopy waits for the shared folder to come back and carries on;
+  big files continue from where they stopped instead of starting over
+- Moving files between two shares on the same server no longer fails
+- Fixed files on some network drives being treated as "the same file" by mistake
+- New settings: how long to wait for a dropped shared folder, the fast copy engine, and
+  copying small files several at a time
 
 ### Short description
 
@@ -82,6 +87,10 @@ Overwrite, overwrite if newer, keep both or skip when a file exists
 Problem files are skipped and listed so you can retry them
 Optional verification checks every copy against the original
 Instant moves on the same drive
+Works with shared folders and mapped network drives, including Ctrl+V
+Server-side copying: files staying on one server never cross your network
+Survives network drops: waits for the share and resumes big files where they stopped
+Copies many small files at once
 Speed limit for copying over a network
 Seven themes, including Windows XP, Vista, 7, Futuristic and Matrix
 Starts with Windows in the tray, ready when you need it
