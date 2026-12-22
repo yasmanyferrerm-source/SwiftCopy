@@ -116,6 +116,23 @@ def draw_icon(p: QPainter, name: str, r: QRectF, color: QColor, width: float = 1
     elif name == "close":
         p.drawLine(P(7, 7), P(17, 17))
         p.drawLine(P(17, 7), P(7, 17))
+    elif name == "corner":  # a screen with a small card in the bottom-right corner
+        p.drawRoundedRect(QRectF(2.5, 4, 19, 14), 2, 2)
+        p.drawLine(P(9, 21), P(15, 21))
+        p.setBrush(color)
+        p.drawRoundedRect(QRectF(12.5, 11.5, 7, 4.5), 1, 1)
+        p.setBrush(Qt.NoBrush)
+    elif name == "tray":  # the taskbar with an icon in the notification area
+        p.drawRoundedRect(QRectF(2.5, 14, 19, 6), 1.5, 1.5)
+        p.setBrush(color)
+        p.drawEllipse(P(17.5, 17), 1.3, 1.3)
+        p.setBrush(Qt.NoBrush)
+        p.drawLine(P(17.5, 4), P(17.5, 10.5))
+        p.drawPolyline([P(14.5, 7.5), P(17.5, 10.5), P(20.5, 7.5)])
+    elif name == "window":  # a full app window
+        p.drawRoundedRect(QRectF(2.5, 3.5, 19, 17), 2, 2)
+        p.drawLine(P(2.5, 8), P(21.5, 8))
+        p.drawLine(P(8, 8), P(8, 20.5))
     elif name == "bolt":
         path = QPainterPath(P(13, 2.5))
         path.lineTo(5.5, 13.5)
@@ -359,6 +376,7 @@ class Tile(QFrame):
         lay.setSpacing(1)
         cap = QLabel(caption.upper())
         cap.setObjectName("tileCap")
+        self.cap = cap
         self.value = QLabel("–")
         self.value.setObjectName("tileValue")
         lay.addWidget(cap)
@@ -367,6 +385,10 @@ class Tile(QFrame):
     def setText(self, text: str):  # noqa: N802
         if self.value.text() != text:
             self.value.setText(text)
+
+    def set_caption(self, caption: str) -> None:
+        if self.cap.text() != caption.upper():
+            self.cap.setText(caption.upper())
 
 
 # ---------------------------------------------------------------------------- mini window

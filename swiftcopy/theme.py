@@ -1,4 +1,5 @@
-"""Themes for SwiftCopy: modern dark/light, Windows XP, Vista, 7, Futuristic and Matrix.
+"""Themes for SwiftCopy: modern dark/light, Windows XP, Vista, 7, Futuristic, Matrix,
+Glass, Military, Spy, Ocean and Amber terminal.
 
 Each theme is a dict of tokens. Keys ending in `_bg` may hold a QSS gradient; every
 other colour key is a plain colour (used for the palette and custom painting).
@@ -177,7 +178,93 @@ THEMES["matrix"] = dict(BASE, label="Matrix", dark=True, font="Consolas", displa
     sel="#00451A", sel_text="#C8FFD2", ok="#7DFF9A", bad="#FF3B3B", header_bg="#000000",
 )
 
-ORDER = ["dark", "light", "xp", "vista", "win7", "future", "matrix"]
+THEMES["glass"] = dict(BASE, label="Glass", dark=True, radius=14, decor="glass",
+    bg="#1A1F3A", bg_bg=_lg((0, "#2A2F6E"), (0.45, "#3B2463"), (1, "#123A5C")),
+    side_bg="rgba(255,255,255,16)", side_text="#F4F7FF", side_muted="#B9C2E3",
+    side_hover_bg="rgba(255,255,255,26)",
+    side_checked_bg=_lg((0, "rgba(255,255,255,70)"), (1, "rgba(255,255,255,30)"), vertical=False),
+    side_checked_text="#FFFFFF",
+    panel="#2C3266", panel_bg="rgba(255,255,255,20)",
+    hero_bg=_lg((0, "rgba(255,255,255,46)"), (1, "rgba(255,255,255,14)")), border="#8D94D6",
+    text="#F4F7FF", muted="#C3CAE8", faint="#8790B8", line="#5A6198", input="#262B58",
+    btn_bg="rgba(255,255,255,22)", btn_hover_bg="rgba(255,255,255,44)", btn_border="#8C93C9",
+    btn_text="#FFFFFF",
+    copy="#8FD3FF", copy_bg=_lg((0, "rgba(143,211,255,230)"), (1, "rgba(181,140,255,230)"), vertical=False),
+    copy_hover_bg=_lg((0, "#B3E2FF"), (1, "#CBAEFF"), vertical=False),
+    move="#FFB4D9", move_bg=_lg((0, "rgba(255,180,217,230)"), (1, "rgba(255,206,140,230)"), vertical=False),
+    move_hover_bg=_lg((0, "#FFC9E4"), (1, "#FFDCA8"), vertical=False), accent_text="#1A1F3A",
+    track_bg="rgba(255,255,255,26)",
+    chunk_copy_bg=_lg((0, "#8FD3FF"), (1, "#B58CFF"), vertical=False),
+    chunk_move_bg=_lg((0, "#FFB4D9"), (1, "#FFCE8C"), vertical=False),
+    chunk_done_bg=_lg((0, "#7CF2C8"), (1, "#8FD3FF"), vertical=False),
+    sel="#4A5296", sel_text="#FFFFFF", ok="#7CF2C8", bad="#FF8FA3", header_bg="#2C3266",
+)
+
+THEMES["military"] = dict(BASE, label="Military", dark=True, font="Bahnschrift",
+    display="Stencil", radius=2, decor="camo", size=10.0,
+    bg="#1F2416", bg_bg=_lg((0, "#283019"), (1, "#181C11")),
+    side_bg="#171B10", side_text="#D9D3B4", side_muted="#8F8A6A",
+    side_hover_bg="#2A3120", side_checked_bg="#3D4A26", side_checked_text="#F2ECC9",
+    panel="#262C1B", panel_bg="#252B1A", hero_bg=_lg((0, "#2E3620"), (1, "#20261A")), border="#4E5A33",
+    text="#E3DDBE", muted="#A7A27F", faint="#6E6C52", line="#3E4729", input="#1B2013",
+    btn_bg="#2F3721", btn_hover_bg="#3D4A28", btn_border="#5C6A3B", btn_text="#E3DDBE",
+    copy="#B5C255", copy_bg=_lg((0, "#7E8C2E"), (1, "#A2AE3E")),
+    copy_hover_bg=_lg((0, "#909F38"), (1, "#B5C255")),
+    move="#D99A3A", move_bg=_lg((0, "#A9682A"), (1, "#C98A33")),
+    move_hover_bg=_lg((0, "#BC7932"), (1, "#D99A3A")), accent_text="#141708",
+    track_bg="#1A1E12", chunk_copy_bg="#A2AE3E", chunk_move_bg="#C98A33", chunk_done_bg="#7FA65A",
+    sel="#4A5A2A", sel_text="#F7F1D2", ok="#9CC25E", bad="#E0623D", header_bg="#262C1B",
+    segmented=True,
+)
+
+THEMES["spy"] = dict(BASE, label="Spy", dark=True, font="Courier New", display="Courier New",
+    mono=True, radius=1, decor="radar", size=10.0,
+    bg="#0B0B0D", bg_bg=_lg((0, "#111114"), (1, "#060607")),
+    side_bg="#070708", side_text="#E8E6E1", side_muted="#7D7A73",
+    side_hover_bg="#17171A", side_checked_bg="#2A0C0F", side_checked_text="#FF4D57",
+    panel="#121215", panel_bg="#111114", hero_bg=_lg((0, "#16161A"), (1, "#0C0C0E")), border="#3A1A1E",
+    text="#E8E6E1", muted="#9A968E", faint="#5C5A55", line="#26262B", input="#0E0E11",
+    btn_bg="#151518", btn_hover_bg="#241215", btn_border="#4A2025", btn_text="#E8E6E1",
+    copy="#FF3B47", copy_bg="#C0141F", copy_hover_bg="#E21C29",
+    move="#F2C14E", move_bg="#B8891E", move_hover_bg="#D9A42A", accent_text="#FFFFFF",
+    track_bg="#1A1A1E", chunk_copy_bg="#E0202C", chunk_move_bg="#F2C14E", chunk_done_bg="#3FBF7F",
+    sel="#3A1014", sel_text="#FFFFFF", ok="#3FBF7F", bad="#FF3B47", header_bg="#111114",
+)
+
+THEMES["ocean"] = dict(BASE, label="Ocean", dark=True, radius=12, decor="waves",
+    bg="#06222E", bg_bg=_lg((0, "#0A3346"), (1, "#041820")),
+    side_bg=_lg((0, "#062B3B"), (1, "#03161F")), side_text="#E2F6FA", side_muted="#7FB0BD",
+    side_hover_bg="#0B3A4D", side_checked_bg=_lg((0, "#0E5C73"), (1, "#0B4658"), vertical=False),
+    side_checked_text="#FFFFFF",
+    panel="#0A2F3F", panel_bg="#0A2D3C", hero_bg=_lg((0, "#0D3A4E"), (1, "#072533")), border="#145068",
+    text="#E2F6FA", muted="#8EC3CF", faint="#4F7E8B", line="#134557", input="#061E29",
+    btn_bg="#0C3445", btn_hover_bg="#114559", btn_border="#1B6079", btn_text="#E2F6FA",
+    copy="#2FD6C3", copy_bg=_lg((0, "#14B8A6"), (1, "#22A7E0"), vertical=False),
+    copy_hover_bg=_lg((0, "#2DD4BF"), (1, "#38BDF8"), vertical=False),
+    move="#FF9F7A", move_bg=_lg((0, "#FF7E5F"), (1, "#FEB47B"), vertical=False),
+    move_hover_bg=_lg((0, "#FF9176"), (1, "#FFC291"), vertical=False), accent_text="#03161F",
+    track_bg="#082733", chunk_copy_bg=_lg((0, "#14B8A6"), (1, "#22A7E0"), vertical=False),
+    chunk_move_bg=_lg((0, "#FF7E5F"), (1, "#FEB47B"), vertical=False),
+    chunk_done_bg=_lg((0, "#34D399"), (1, "#2FD6C3"), vertical=False),
+    sel="#0F5468", sel_text="#FFFFFF", ok="#34D399", bad="#FF6B6B", header_bg="#0A2D3C",
+)
+
+THEMES["amber"] = dict(BASE, label="Amber terminal", dark=True, font="Consolas", display="Consolas",
+    mono=True, radius=0, segmented=True, decor="crt", size=10.0,
+    bg="#0C0700", bg_bg=_lg((0, "#140C02"), (1, "#080500")),
+    side_bg="#0A0600", side_text="#FFB000", side_muted="#A06A00",
+    side_hover_bg="#1E1300", side_checked_bg="#3A2400", side_checked_text="#FFD580",
+    panel="#0E0800", panel_bg="#0E0800", hero_bg="#0C0700", border="#7A4E00",
+    text="#FFB000", muted="#C78A00", faint="#6E4A00", line="#3D2900", input="#080500",
+    btn_bg="#0C0700", btn_hover_bg="#2A1A00", btn_border="#B07800", btn_text="#FFB000",
+    copy="#FFB000", copy_bg="#D99600", copy_hover_bg="#FFB000",
+    move="#FF7A1A", move_bg="#D9610F", move_hover_bg="#FF7A1A", accent_text="#0C0700",
+    track_bg="#1A1000", chunk_copy_bg="#FFB000", chunk_move_bg="#FF7A1A", chunk_done_bg="#FFD580",
+    sel="#3D2900", sel_text="#FFD580", ok="#FFD580", bad="#FF5A3C", header_bg="#0C0700",
+)
+
+ORDER = ["dark", "light", "xp", "vista", "win7", "future", "matrix",
+         "glass", "military", "spy", "ocean", "amber"]
 
 current: dict = dict(THEMES["dark"], key="dark")
 
@@ -281,7 +368,7 @@ QPushButton#nav {{ text-align: left; padding: 9px 12px; border: 1px solid transp
     background: transparent; color: {t['side_text']}; }}
 QPushButton#nav:hover {{ background: {t['side_hover_bg']}; }}
 QPushButton#nav:checked {{ background: {t['side_checked_bg']}; color: {t['side_checked_text']};
-    font-weight: 600; border-color: {t['border'] if t['decor'] in ('grid', 'rain') else 'transparent'}; }}
+    font-weight: 600; border-color: {t['border'] if t['decor'] in ('grid', 'rain', 'radar', 'crt', 'camo') else 'transparent'}; }}
 QLabel#badge {{ background: rgba(127,127,127,60); color: {t['side_text']}; border-radius: 9px;
     padding: 0px 8px; min-height: 18px; max-height: 18px; font-size: {t['size'] - 1.5}pt; font-weight: 600; }}
 QLabel#badge[tone="bad"] {{ background: {t['bad']}; color: #FFFFFF; }}
@@ -320,6 +407,10 @@ QPushButton#copyBtn:disabled, QPushButton#moveBtn:disabled {{ background: transp
     border-color: {t['line']}; color: {t['faint']}; }}
 QPushButton#danger {{ color: {t['bad']}; }}
 QPushButton#danger:disabled {{ color: {t['faint']}; }}
+QPushButton#choiceCard {{ background: {t['panel_bg']}; border: 1px solid {t['border']}; border-radius: {r2 + 2}px;
+    padding: 0; min-height: 132px; min-width: 176px; text-align: left; }}
+QPushButton#choiceCard:hover, QPushButton#choiceCard:default {{ border-color: {t['copy']}; background: {t['btn_hover_bg']}; }}
+QLabel#choiceTitle {{ font-family: {display}; font-size: {t['size'] + 1.5}pt; font-weight: 600; }}
 QPushButton#themeCard {{ background: transparent; border: 2px solid transparent; border-radius: {r2 + 2}px;
     padding: 0; min-height: 108px; max-height: 108px; min-width: 146px; max-width: 146px; }}
 QPushButton#themeCard:checked {{ border-color: {t['copy']}; }}

@@ -99,6 +99,8 @@ class TransferItem:
     done: int = 0
     final_dst: str = ""
     resume_from: int = 0             # bytes already safely in the .swcpart file
+    started: float = 0.0             # time.monotonic() when this file started (0 = not yet)
+    finished: float = 0.0            # time.monotonic() when it finished
 
 
 @dataclass
@@ -256,6 +258,8 @@ class CopyEngine:
         self._count_lock = threading.Lock()
         self.log: Optional[Callable[[str], None]] = None  # diagnostic log (set by the app)
         self.waiting_for = ""       # share we're waiting to come back ("" = not waiting)
+        self.run_started: Optional[float] = None   # wall clock (time.time()) of this run
+        self.run_ended: Optional[float] = None     # wall clock when it finished (None = running)
 
     # ------------------------------------------------------------- public API
     def add_job(self, sources: list, dest: str, move: bool = False) -> int:
@@ -379,6 +383,8 @@ class CopyEngine:
 
     def _set_final(self, item: TransferItem, status: Status) -> None:
         """Move an item to a finished state and update the running totals."""
+        if status == Status.DONE and item.started:
+            item.finished = time.monotonic()
         with self._lock:
             was = item.status
             if was not in FINAL_STATES:
@@ -442,11 +448,14 @@ class CopyEngine:
             "current": cur,
             "errors": len(self.errors),
             "waiting_for": self.waiting_for,
+            "started_at": self.run_started,
+            "ended_at": self.run_ended,
         }
 
     # ---------------------------------------------------------------- worker
     def _run(self) -> None:
         start = time.monotonic()
+        self.run_started, self.run_ended = time.time(), None
         moved_bytes_at_start = self._transferred
         try:
             while True:
@@ -482,6 +491,7 @@ class CopyEngine:
                 self._current = None
                 self._scanning = False
                 self._samples.clear()
+                self.run_ended = time.time()
                 self.last_summary = {
                     "seconds": time.monotonic() - start,
                     "bytes": self._transferred - moved_bytes_at_start,
@@ -624,6 +634,8 @@ class CopyEngine:
 
         attempts = 0
         net_waits = 0
+        if not item.started:
+            item.started = time.monotonic()
         while True:
             item.status = Status.COPYING
             item.done = 0
@@ -1183,6 +1195,7 @@ class CopyEngine:
                 return "later"  # already exists: follow the "file already exists" rules
             with self._lock:
                 self._current = item
+            item.started = time.monotonic()
             self._transfer(item, item.dst)
             item.final_dst = item.dst
             self._set_final(item, Status.DONE)
@@ -1229,3 +1242,17 @@ def _friendly(exc: BaseException, item: "TransferItem") -> str:
                     "there, or the server's antivirus blocked this file.")
         return f"{msg}\n\nWindows won't let SwiftCopy open the original file (it may be in use or protected)."
     return msg
+
+
+def item_speed(item: "TransferItem", now: Optional[float] = None) -> Optional[float]:
+    """Bytes per second for one file: its average once done, live while copying.
+    None when there's nothing meaningful to show (not started, folder, instant rename)."""
+    if item.is_dir or not item.started:
+        return None
+    end = item.finished or (now if now is not None else time.monotonic())
+    took = end - item.started
+    amount = item.size if item.finished else item.done
+    if took < 0.005 or amount <= 0:   # e.g. a move that was just a rename
+        return None
+    return amount / took
+

@@ -53,25 +53,23 @@ Need extra safety? Turn on verification and SwiftCopy checks every copy against 
 
 Built for shared folders too: SwiftCopy uses Windows' own fast copy engine, lets the server copy files itself when they stay on one server, copies many small files at once, and if the network drops it waits for the shared folder to come back and continues where it stopped.
 
-Make it yours with seven themes: Midnight, Daylight, Windows XP, Windows Vista, Windows 7, Futuristic and Matrix (falling green code while you copy).
+Make it yours with twelve themes: Midnight, Daylight, Windows XP, Windows Vista, Windows 7, Futuristic, Matrix (falling green code while you copy), Glass, Military, Spy (with a live radar sweep), Ocean and Amber terminal.
+
+Watch copies your way: a small card in the corner of the screen, just the tray icon, or the full window with start, end and elapsed time and the speed of every file.
 
 SwiftCopy works entirely on your PC. No account, no ads, no tracking, and it never connects to the internet.
 
-### What's new in this version (1.7.0)
+### What's new in this version (1.8.0)
 
-- Shared folders: Ctrl+V in a network folder (\\server\share, a mapped drive, or a share
-  opened through "Network") now goes to SwiftCopy too
-- Much faster copying: SwiftCopy now uses Windows' own copy engine, and copies between two
-  folders on the same server are done by the server itself, so the files never travel over
-  your network
-- Many small files (photos, documents) are copied several at a time - a big speed-up on
-  shared folders
-- If the network drops, SwiftCopy waits for the shared folder to come back and carries on;
-  big files continue from where they stopped instead of starting over
-- Moving files between two shares on the same server no longer fails
-- Fixed files on some network drives being treated as "the same file" by mistake
-- New settings: how long to wait for a dropped shared folder, the fast copy engine, and
-  copying small files several at a time
+- Choose how to watch each copy: when a copy starts, pick a small window in the corner of
+  the screen, just the tray icon, or the full window (or let SwiftCopy remember your choice)
+- The full window now shows when the copy started, when it will end (and when it finished),
+  how long it has been running, and the speed of every file in the queue
+- Five new themes: Glass, Military, Spy, Ocean and Amber terminal - twelve in all
+- If a file can't be copied, the question now always appears on top, shows where the file
+  was going, and explains an "access denied" on a shared folder
+- If Windows' fast copy engine refuses a file, SwiftCopy tries its own copy before asking
+- Problems are written to SwiftCopy's log to make them easier to fix
 
 ### Short description
 
@@ -92,7 +90,9 @@ Server-side copying: files staying on one server never cross your network
 Survives network drops: waits for the share and resumes big files where they stopped
 Copies many small files at once
 Speed limit for copying over a network
-Seven themes, including Windows XP, Vista, 7, Futuristic and Matrix
+Twelve themes, including Windows XP, Vista, 7, Matrix, Glass, Military and Spy
+Start, end and elapsed time, and the speed of every file
+Watch each copy in a corner window, the tray, or the full window
 Starts with Windows in the tray, ready when you need it
 No ads, no account, no tracking, works offline
 
