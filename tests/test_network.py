@@ -270,3 +270,41 @@ def test_classify_explorer_folder(tmp_path, monkeypatch):
     # Gone for real: hand the paste back to Windows, which shows its own message.
     monkeypatch.setattr(netpath, "reachable", lambda p, timeout=3.0: False)
     assert i.classify_folder("Movies", r"\\SRV\Media\Movies")[1] == i.NOT_A_FOLDER
+
+
+# ------------------------------------------------- fast engine refuses -> plain copy
+def test_fast_engine_refusal_falls_back_to_plain_copy(tmp_path, monkeypatch):
+    src = write(str(tmp_path / "s" / "old.doc"), b"doc" * 1000)
+    monkeypatch.setattr(netpath, "native_available", lambda: True)
+
+    def refuse(*a, **k):
+        raise PermissionError(13, "Access is denied")
+
+    monkeypatch.setattr(netpath, "native_copy", refuse)
+    lines = []
+    e = CopyEngine()
+    e.log = lines.append
+    e.add_job([src], str(tmp_path / "d"))
+    assert e.wait(30)
+    assert e.items[0].status == Status.DONE, e.items[0].error
+    assert (tmp_path / "d" / "old.doc").read_bytes() == b"doc" * 1000
+    assert any("trying the plain copy" in ln for ln in lines)
+
+
+def test_errors_are_logged_with_code(tmp_path, monkeypatch):
+    src = write(str(tmp_path / "s" / "f.txt"))
+    real_open = builtins.open
+
+    def opener(path, mode="r", *a, **k):
+        if str(path).endswith(".swcpart"):
+            raise PermissionError(13, "Access is denied", str(path))
+        return real_open(path, mode, *a, **k)
+
+    monkeypatch.setattr(builtins, "open", opener)
+    lines = []
+    e = CopyEngine(Settings(fast_engine=False, on_error=ErrorAction.SKIP))
+    e.log = lines.append
+    e.add_job([src], str(tmp_path / "d"))
+    assert e.wait(30)
+    monkeypatch.setattr(builtins, "open", real_open)
+    assert any("Access is denied" in ln and "f.txt" in ln for ln in lines)

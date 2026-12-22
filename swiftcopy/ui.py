@@ -561,6 +561,7 @@ class MainWindow(QMainWindow):
         sys.setswitchinterval(0.001)
         self.store = QSettings(APP_NAME, APP_NAME)
         self.engine = CopyEngine(self._load_settings())
+        self.engine.log = log  # problems and fallbacks go to SwiftCopy.log
         self._showing_prompt = False
         self._was_running = False
         self._error_rows = 0
@@ -1662,6 +1663,17 @@ class MainWindow(QMainWindow):
             QApplication.alert(self)
             dlg = CollisionDialog(p, self) if p.kind == "collision" else ErrorDialog(p, self)
             theme.dark_title_bar(dlg, theme.current["dark"])
+            # Keep the question on top: it used to end up behind other windows (or on
+            # another monitor) and the copy looked stuck on "Waiting for you".
+            dlg.setWindowFlag(Qt.WindowStaysOnTopHint, True)
+            scr = (self.screen() if self.isVisible() else None) or QApplication.primaryScreen()
+            dlg.adjustSize()
+            if scr is not None:
+                g = scr.availableGeometry()
+                dlg.move(g.center().x() - dlg.width() // 2, g.center().y() - dlg.height() // 2)
+            dlg.show()
+            dlg.raise_()
+            dlg.activateWindow()
             dlg.exec()
             if self.engine.prompt is p:
                 self.engine.answer_prompt(*dlg.result_tuple())

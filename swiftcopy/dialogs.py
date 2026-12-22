@@ -95,7 +95,7 @@ class ErrorDialog(QDialog):
         msg.setObjectName("error")
         msg.setWordWrap(True)
         lay.addWidget(msg)
-        path = QLabel(prompt.item.src)
+        path = QLabel(f"From: {prompt.item.src}\nTo: {os.path.dirname(prompt.item.dst)}")
         path.setObjectName("muted")
         path.setWordWrap(True)
         path.setTextInteractionFlags(Qt.TextSelectableByMouse)

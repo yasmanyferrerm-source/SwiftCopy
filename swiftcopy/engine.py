@@ -254,6 +254,7 @@ class CopyEngine:
         self._made_dirs: set = set()
         self._tls = threading.local()
         self._count_lock = threading.Lock()
+        self.log: Optional[Callable[[str], None]] = None  # diagnostic log (set by the app)
         self.waiting_for = ""       # share we're waiting to come back ("" = not waiting)
 
     # ------------------------------------------------------------- public API
@@ -724,7 +725,15 @@ class CopyEngine:
             return dst if differs else None
         return dst
 
+    def _log(self, msg: str) -> None:
+        try:
+            if self.log:
+                self.log(msg)
+        except Exception:  # noqa: BLE001 - logging must never break a copy
+            pass
+
     def _handle_error(self, item: TransferItem, exc: OSError, attempts: int) -> str:
+        self._log(f"error copying {item.src} -> {item.dst}: {_describe(exc)}")
         policy = self._error_all or self.settings.on_error
         if policy == ErrorAction.RETRY:
             if attempts < max(self.settings.retries, 0):
@@ -735,7 +744,7 @@ class CopyEngine:
                 return "retry"
             return "skip"
         if policy == ErrorAction.ASK:
-            msg = getattr(exc, "strerror", None) or str(exc)
+            msg = _friendly(exc, item)
             answer, apply_all = self._ask(Prompt("error", item, message=msg))
             answer = answer or "cancel"
             if apply_all and answer in ("skip", "cancel"):
@@ -826,9 +835,23 @@ class CopyEngine:
 
         part = target + PART_SUFFIX
         try:
+            src_hash = None
             if self._use_native(item, target):
-                self._copy_native(item, part, target)
-                src_hash = None
+                try:
+                    self._copy_native(item, part, target)
+                except OSError as e:
+                    if netpath.is_network_error(e):
+                        raise
+                    # Windows' engine refused (e.g. "access denied" because it also tries to
+                    # copy extra file data the destination won't take): try SwiftCopy's own
+                    # plain copy before calling it a failure.
+                    self._log(f"fast copy failed for {item.src} -> {target}: {_describe(e)}; "
+                              "trying the plain copy")
+                    if os.path.lexists(lp(part)):
+                        _remove(part)
+                    self._count(-item.done)
+                    item.done = 0
+                    src_hash = self._copy_stream(item, part, target)
             else:
                 src_hash = self._copy_stream(item, part, target)
             if self.settings.verify:
@@ -1184,3 +1207,25 @@ class CopyEngine:
                         os.rmdir(root)
                     except OSError:
                         pass  # not empty (something was skipped) - leave it
+
+
+def _describe(exc: BaseException) -> str:
+    """Error with its Windows code and the path involved, for the log."""
+    code = getattr(exc, "winerror", None) or getattr(exc, "errno", None)
+    where = getattr(exc, "filename", None)
+    text = getattr(exc, "strerror", None) or str(exc)
+    return f"[{code}] {text}" + (f" ({where})" if where else "")
+
+
+def _friendly(exc: BaseException, item: "TransferItem") -> str:
+    msg = getattr(exc, "strerror", None) or str(exc)
+    code = getattr(exc, "winerror", None)
+    if code == 5 or isinstance(exc, PermissionError):
+        side = getattr(exc, "filename", "") or ""
+        into = os.path.dirname(item.dst)
+        if side and os.path.normcase(str(side)).startswith(os.path.normcase(into)) or not side:
+            return (f"{msg}\n\nWindows won't let SwiftCopy write into {into}. On a shared "
+                    "folder this usually means the account you connect with may only read "
+                    "there, or the server's antivirus blocked this file.")
+        return f"{msg}\n\nWindows won't let SwiftCopy open the original file (it may be in use or protected)."
+    return msg
