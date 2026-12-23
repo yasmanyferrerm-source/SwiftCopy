@@ -113,10 +113,10 @@ def _uia():
             comtypes.CoInitialize()
         except OSError:
             pass
-        comtypes.client.GetModule("UIAutomationCore.dll")
-        from comtypes.gen.UIAutomationClient import CUIAutomation, IUIAutomation
-        a = comtypes.client.CreateObject(CUIAutomation, interface=IUIAutomation)
+        mod = comtypes.client.GetModule("UIAutomationCore.dll")  # the generated wrapper
+        a = comtypes.client.CreateObject(mod.CUIAutomation, interface=mod.IUIAutomation)
         _tls.uia = a
+        _tls.mod = mod
     return a
 
 
@@ -124,9 +124,8 @@ def chain_at(x: int, y: int, depth: int = 8) -> list:
     """UI Automation elements under a screen point, innermost first: (name, type, class)."""
     if not IS_WIN:
         return []
-    from comtypes.gen.UIAutomationClient import tagPOINT
     a = _uia()
-    el = a.ElementFromPoint(tagPOINT(int(x), int(y)))
+    el = a.ElementFromPoint(_tls.mod.tagPOINT(int(x), int(y)))
     walker = a.ControlViewWalker
     out = []
     while el is not None and len(out) < depth:

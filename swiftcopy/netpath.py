@@ -355,6 +355,8 @@ class UnbufferedReader:
         if self._h is None:
             self._f = open(path, "rb", buffering=0)  # noqa: SIM115
         self.unbuffered = self._h is not None
+        self.size = os.path.getsize(path)
+        self.pos = 0
 
     def new_buffer(self):
         """A buffer the right shape for read_into (page-aligned when unbuffered)."""
@@ -374,8 +376,12 @@ class UnbufferedReader:
             self._k32.VirtualFree(addr, 0, 0x8000)  # MEM_RELEASE
 
     def read_into(self, buf) -> int:
+        if self.pos >= self.size:
+            return 0  # don't ask past the end: unaligned reads there fail on some shares
         if self._h is None:
-            return self._f.readinto(buf)
+            n = self._f.readinto(buf)
+            self.pos += n
+            return n
         import ctypes
         from ctypes import wintypes
         got = wintypes.DWORD(0)
@@ -384,11 +390,12 @@ class UnbufferedReader:
             if err == 38:  # ERROR_HANDLE_EOF
                 return 0
             raise ctypes.WinError(err)
+        self.pos += got.value
         return got.value
 
     def close(self) -> None:
         if self._h is not None:
-            self._k32.CloseHandle(wintypes_handle(self._h))
+            self._k32.CloseHandle(wintypes_handle(self._h))  # noqa
             self._h = None
         if self._f is not None:
             self._f.close()
