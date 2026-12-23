@@ -85,3 +85,13 @@ jobs:
           if (-not (Test-Path (Join-Path $loc "SwiftCopyMenu.dll"))) { Write-Error "menu DLL missing"; exit 1 }
           # Load the handler the way Explorer does (through COM) and ask for its title.
           python packaging\menu\check_menu.py
+      - name: Keep the test-signed package for trying it on a real PC
+        shell: pwsh
+        run: Copy-Item "$env:RUNNER_TEMP\t.cer" "dist\SwiftCopy-test.cer"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SwiftCopy-test-package
+          path: |
+            dist/SwiftCopy-test.msix
+            dist/SwiftCopy-test.cer
+          retention-days: 14
