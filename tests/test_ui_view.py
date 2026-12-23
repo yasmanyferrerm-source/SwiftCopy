@@ -52,20 +52,64 @@ def make_files(n=3, size=200_000):
     return [os.path.join(src, x) for x in sorted(os.listdir(src))], tempfile.mkdtemp()
 
 
-def test_asks_by_default_and_copy_already_runs(win):
+def slow_copy(win, n=3, size=2_000_000):
+    """Start a paste that keeps running for a few seconds."""
+    paths, dest = make_files(n, size)
+    win.engine.settings.speed_limit_kbps = 1500
+    win.helper_paste(paths, dest, False)
+    return paths, dest
+
+
+def test_paste_opens_the_copy_window_without_asking(win):
     assert int(win.store.value("paste_view")) == ui.VIEW_ASK
     paths, dest = make_files()
     win.helper_paste(paths, dest, False)
-    assert win._view_dialog is not None and win._view_dialog.isVisible()
-    assert win.engine.wait(30)          # the copy didn't wait for an answer
+    assert win.copy_win.isVisible()
+    assert win._view_dialog is None           # no question when the copy starts
+    assert win.engine.wait(30)
+    pump(win, 0.3)
     assert sorted(os.listdir(dest)) == ["f0.bin", "f1.bin", "f2.bin"]
+    assert win.copy_win.title.text() == "All done"
+    assert win.copy_win.close_btn.isVisibleTo(win.copy_win)
+
+
+def test_copy_window_shows_details(win):
+    slow_copy(win)
+    pump(win, 1.2)
+    cw = win.copy_win
+    assert cw.title.text().startswith("Copying")
+    assert cw.from_lbl.text().startswith("From:") and cw.to_lbl.text().startswith("To:")
+    assert cw.file.text().startswith("f")
+    assert "of" in cw.file_amount.text() and "%" in cw.total_amount.text()
+    assert cw.tiles["speed"].value.text().endswith("/s")
+    assert ":" in cw.tiles["start"].value.text()
+    assert cw.pause_btn.isVisibleTo(cw) and cw.cancel_btn.isVisibleTo(cw)
+
+
+def test_minimizing_asks_where_to_watch(win):
+    slow_copy(win)
+    pump(win, 0.3)
+    win.copy_win.min_btn.click()
+    pump(win, 0.1)
+    assert not win.copy_win.isVisible()
+    assert win._view_dialog is not None and win._view_dialog.isVisible()
+
+
+def test_closing_the_copy_window_does_not_stop_the_copy(win):
+    slow_copy(win)
+    pump(win, 0.3)
+    win.copy_win.close()
+    pump(win, 0.1)
+    assert win.engine.is_running
+    assert win._view_dialog is not None
 
 
 @pytest.mark.parametrize("choice", ["corner", "tray", "full"])
 def test_each_choice(win, choice):
-    paths, dest = make_files()
+    paths, dest = slow_copy(win)
     win.show()
-    win.helper_paste(paths, dest, False)
+    pump(win, 0.2)
+    win.copy_win.min_btn.click()
     dlg = win._view_dialog
     dlg.remember.setChecked(True)
     dlg._pick(choice)
@@ -82,16 +126,19 @@ def test_each_choice(win, choice):
     want = {"corner": ui.VIEW_CORNER, "full": ui.VIEW_FULL, "tray": ui.VIEW_TRAY}[choice]
     assert int(win.store.value("paste_view")) == want
     assert win.set_paste_view.currentIndex() == want
-    # remembered: the next copy doesn't ask
+    # remembered: the next minimize doesn't ask
+    win.engine.settings.speed_limit_kbps = 0
     win.engine.wait(30)
-    paths, dest = make_files()
-    win.helper_paste(paths, dest, False)
+    slow_copy(win)
+    pump(win, 0.2)
+    win.copy_win.min_btn.click()
     assert win._view_dialog is None
 
 
 def test_no_answer_means_corner(win):
-    paths, dest = make_files()
-    win.helper_paste(paths, dest, False)
+    slow_copy(win)
+    pump(win, 0.2)
+    win.copy_win.min_btn.click()
     win._view_dialog._left = 1
     win._view_dialog._tick()
     pump(win)

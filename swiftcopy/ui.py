@@ -26,7 +26,7 @@ from . import APP_NAME, __version__, integration, shell, theme
 from .helperproc import HelperProcess
 from .log import log, log_path, log_path_for_explorer
 from .dialogs import CollisionDialog, ErrorDialog, ViewChoiceDialog
-from .widgets import IconButton, MiniWindow, ProgressRing, SpeedGraph, Tile, make_icon
+from .widgets import CopyWindow, IconButton, MiniWindow, ProgressRing, SpeedGraph, Tile, make_icon
 from .engine import (
     Collision, CopyEngine, ErrorAction, FINAL_STATES, Settings, Status, format_eta, format_size,
     item_speed,
@@ -763,6 +763,14 @@ class MainWindow(QMainWindow):
         self.mini.open_main.connect(self._open_from_mini)
         self.mini.pause_clicked.connect(self.toggle_pause)
         self.mini.cancel_clicked.connect(self.cancel_all)
+        # The copy window a paste / drop opens (SuperCopier-style details).
+        self.copy_win = CopyWindow(icon)
+        self.copy_win.minimized.connect(self._copy_win_minimized)
+        self.copy_win.open_main.connect(self._open_from_copy_win)
+        self.copy_win.pause_clicked.connect(self.toggle_pause)
+        self.copy_win.skip_clicked.connect(self.engine.skip_current)
+        self.copy_win.cancel_clicked.connect(self.cancel_all)
+        self.copy_win.problems_clicked.connect(self._problems_from_copy_win)
 
         self.tray = QSystemTrayIcon(icon, self) if QSystemTrayIcon.isSystemTrayAvailable() else None
         if self.tray:
@@ -1255,7 +1263,7 @@ class MainWindow(QMainWindow):
                 ("Speed limit", self.set_speed),
                 ("If a shared folder drops", self.set_netwait),
                 ("When everything is done", self.set_finish),
-                ("When a copy starts, show", self.set_paste_view)]
+                ("When I minimize a copy, show", self.set_paste_view)]
         for r, (text, wdg) in enumerate(rows):
             form.addWidget(label(text), r, 0)
             form.addWidget(wdg, r, 1)
@@ -1374,6 +1382,8 @@ class MainWindow(QMainWindow):
         self.ring.update()
         self.graph.update()
         self.mini.theme_changed()
+        self.copy_win.theme_changed()
+        theme.dark_title_bar(self.copy_win, theme.current["dark"])
         theme.dark_title_bar(self, theme.current["dark"])
         self.table.viewport().update()
         self.sources.viewport().update()
@@ -1552,17 +1562,30 @@ class MainWindow(QMainWindow):
         self.go(1)
         if self.isVisible() and not self.isMinimized() and self.isActiveWindow():
             return  # already looking at SwiftCopy - the queue shows it
-        if was_running and (self.mini.isVisible() or self._view_dialog is not None):
+        if was_running and (self.mini.isVisible() or self.copy_win.isVisible()
+                            or self._view_dialog is not None):
             return  # joins the copy you're already watching
         self.present_copy(len(paths), dest, move)
 
     def present_copy(self, count: int, dest: str, move: bool) -> None:
-        """A copy just started: show it the way the user likes (or ask)."""
+        """A copy just started (paste, drop...): open the copy window with all the details."""
+        self.mini.hide()
+        self._last_copy = (count, dest, move)
+        self.copy_win.show_for_copy()
+        theme.dark_title_bar(self.copy_win, theme.current["dark"])
+        QTimer.singleShot(0, self.tick)
+
+    def _copy_win_minimized(self) -> None:
+        """The copy window was minimized: keep watching the way the user likes (or ask)."""
+        if not self.engine.is_running:
+            return
+        count, dest, move = getattr(self, "_last_copy", (0, "", False))
+        count = count or self.engine.snapshot()["files_total"]
         view = int(self.store.value("paste_view", VIEW_ASK))
         if view == VIEW_ASK:
             if self._view_dialog is not None:
                 return
-            into = os.path.basename(os.path.normpath(dest)) or dest
+            into = os.path.basename(os.path.normpath(dest)) or dest or "the destination"
             dlg = ViewChoiceDialog(count, into, move, None)
             theme.dark_title_bar(dlg, theme.current["dark"])
             dlg.setWindowIcon(self.windowIcon())
@@ -1590,6 +1613,7 @@ class MainWindow(QMainWindow):
         self._show_view(choice)
 
     def _show_view(self, choice: str) -> None:
+        self.copy_win.hide()
         if choice == "full":
             self.mini.hide()
             self.go(1)
@@ -1611,6 +1635,16 @@ class MainWindow(QMainWindow):
         self.go(1)
         self.bring_to_front()
 
+    def _open_from_copy_win(self):
+        self.copy_win.hide()
+        self.go(1)
+        self.bring_to_front()
+
+    def _problems_from_copy_win(self):
+        self.copy_win.hide()
+        self.go(2)
+        self.bring_to_front()
+
     def set_sources(self, paths, dest=None, move=False, autostart=False):
         self.go(0)
         self.sources.add_paths(paths)
@@ -1621,7 +1655,8 @@ class MainWindow(QMainWindow):
             n = self.sources.count()
             self.start(move=move)
             if self.engine.is_running and not (self.isVisible() and self.isActiveWindow()):
-                if not (was_running and (self.mini.isVisible() or self._view_dialog is not None)):
+                if not (was_running and (self.mini.isVisible() or self.copy_win.isVisible()
+                                     or self._view_dialog is not None)):
                     self.present_copy(n, dest, move)
                 return
         self.bring_to_front()
@@ -1755,6 +1790,8 @@ class MainWindow(QMainWindow):
             self.graph.clear()  # a fresh run gets a fresh speed graph
         if self.mini.isVisible():
             self.mini.update_from(snap, running, self.engine.is_paused, self.engine.last_summary or {})
+        if self.copy_win.isVisible():
+            self.copy_win.update_from(snap, running, self.engine.is_paused, self.engine.last_summary or {})
         if not self.isVisible() or self.isMinimized():
             # Hidden in the tray: skip all drawing work, just keep the essentials going.
             if self.tray:
@@ -2047,6 +2084,8 @@ class MainWindow(QMainWindow):
             self.engine.wait(5)
         self.paste_hook.uninstall()
         self.mini.hide()
+        self.copy_win._running = False
+        self.copy_win.hide()
         if self.tray:
             self.tray.hide()
         e.accept()

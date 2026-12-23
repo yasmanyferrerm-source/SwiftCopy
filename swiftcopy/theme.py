@@ -355,6 +355,7 @@ def stylesheet(t: dict, icons: dict) -> str:
 * {{ font-family: {font}; font-size: {t['size']}pt; color: {t['text']}; outline: 0; }}
 QMainWindow, QDialog, QMessageBox {{ background: {t['bg_bg']}; }}
 QWidget#central {{ background: {t['bg_bg']}; }}
+QWidget#copyWin {{ background: {t['bg_bg']}; }}
 QWidget#page, QStackedWidget, QScrollArea, QScrollArea > QWidget > QWidget {{ background: transparent; }}
 QToolTip {{ background: {t['panel']}; color: {t['text']}; border: 1px solid {t['border']}; padding: 4px 6px; }}
 

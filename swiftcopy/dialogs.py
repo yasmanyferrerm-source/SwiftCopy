@@ -127,7 +127,7 @@ class ErrorDialog(QDialog):
 
 
 class ViewChoiceDialog(QDialog):
-    """Shown when a copy starts (the copy is already running): how do you want to watch it?
+    """Shown when the copy window is minimized (the copy keeps going): where to watch it?
 
     - corner: the small progress card in the bottom-right corner of the screen
     - tray:   nothing on screen - just the tray icon (and a note when it's done)
@@ -157,7 +157,7 @@ class ViewChoiceDialog(QDialog):
         head.setObjectName("h2")
         head.setWordWrap(True)
         lay.addWidget(head)
-        sub = QLabel("It has already started. How do you want to see it?")
+        sub = QLabel("It keeps going in the background. Where do you want to keep an eye on it?")
         sub.setObjectName("muted")
         lay.addWidget(sub)
 

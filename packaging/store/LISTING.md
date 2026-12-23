@@ -67,8 +67,10 @@ SwiftCopy works entirely on your PC. No account, no ads, no tracking, and it nev
   "Paste with SwiftCopy" is in the Windows 11 right-click menu
 - Every copy is now checked against the original, read back straight from the disk -
   fingerprinted while copying so the check costs as little time as possible
-- Choose how to watch each copy: when a copy starts, pick a small window in the corner of
-  the screen, just the tray icon, or the full window (or let SwiftCopy remember your choice)
+- A paste or drop now opens a copy window with every detail: from and to, the file being
+  copied, file and total progress, speed graph, start, end and elapsed time
+- Minimize it and choose where to keep watching: a small window in the corner of the
+  screen, just the tray icon, or the full window (or let SwiftCopy remember your choice)
 - The full window now shows when the copy started, when it will end (and when it finished),
   how long it has been running, and the speed of every file in the queue
 - Five new themes: Glass, Military, Spy, Ocean and Amber terminal - twelve in all
