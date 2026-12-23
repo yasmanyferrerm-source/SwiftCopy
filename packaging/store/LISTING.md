@@ -61,6 +61,12 @@ SwiftCopy works entirely on your PC. No account, no ads, no tracking, and it nev
 
 ### What's new in this version (1.8.0)
 
+- SwiftCopy now takes over Explorer much more completely: dragging files between folders,
+  Windows' own Paste (right-click menu and the Paste button) and Ctrl+V all go through
+  SwiftCopy, a right-button drag shows SwiftCopy's Copy here / Move here menu, and
+  "Paste with SwiftCopy" is in the Windows 11 right-click menu
+- Every copy is now checked against the original, read back straight from the disk -
+  fingerprinted while copying so the check costs as little time as possible
 - Choose how to watch each copy: when a copy starts, pick a small window in the corner of
   the screen, just the tray icon, or the full window (or let SwiftCopy remember your choice)
 - The full window now shows when the copy started, when it will end (and when it finished),
@@ -85,7 +91,9 @@ Overwrite, overwrite if newer, keep both or skip when a file exists
 Problem files are skipped and listed so you can retry them
 Optional verification checks every copy against the original
 Instant moves on the same drive
-Works with shared folders and mapped network drives, including Ctrl+V
+Takes over Explorer: Ctrl+V, drag and drop, the Paste menu item and button
+Checks every copy against the original, read back from the disk
+Works with shared folders and mapped network drives
 Server-side copying: files staying on one server never cross your network
 Survives network drops: waits for the share and resumes big files where they stopped
 Copies many small files at once

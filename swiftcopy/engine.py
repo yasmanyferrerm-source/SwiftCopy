@@ -77,7 +77,7 @@ class Settings:
     retries: int = 3
     buffer_kb: int = 1024
     speed_limit_kbps: int = 0        # 0 = unlimited
-    verify: bool = False
+    verify: bool = True              # check every copy (the copy is read back from the disk)
     keep_timestamps: bool = True
     network_wait_s: int = 300        # wait this long for a dropped share to come back (0 = don't)
     parallel_small: bool = True      # copy small files several at a time
@@ -842,7 +842,8 @@ class CopyEngine:
         self._ensure_dir(folder)
 
         # Fast path: a move on the same drive / share is just a rename.
-        if item.move and not self.settings.verify and self._try_rename(item, target, folder):
+        # (a rename moves no data, so there's nothing to verify)
+        if item.move and self._try_rename(item, target, folder):
             return
 
         part = target + PART_SUFFIX
@@ -906,6 +907,10 @@ class CopyEngine:
 
     def _use_native(self, item: TransferItem, target: str) -> bool:
         if not self.settings.fast_engine or item.resume_from or not netpath.native_available():
+            return False
+        if self.settings.verify and not netpath.same_server(item.src, target):
+            # SwiftCopy's own copy fingerprints the original while copying, so verifying
+            # only has to read the copy back - cheaper than Windows' copy + reading both.
             return False
         if item.size >= RESUME_MIN and (netpath.is_network(item.src) or netpath.is_network(target)) \
                 and not netpath.same_server(item.src, target):
@@ -1062,11 +1067,60 @@ class CopyEngine:
                     return h.digest()
                 h.update(buf[:n])
 
+    def _hash_from_disk(self, path: str) -> bytes:
+        """Fingerprint a file read straight from the disk (not Windows' memory cache),
+        reading the next chunk while the last one is being hashed."""
+        h = hashlib.blake2b(digest_size=32)
+        with netpath.UnbufferedReader(lp(path)) as r:
+            bufs = [r.new_buffer(), r.new_buffer()]
+            q: queue.Queue = queue.Queue(maxsize=1)
+            free: queue.Queue = queue.Queue()
+            for b in bufs:
+                free.put(b)
+            stop = threading.Event()
+
+            def reader() -> None:
+                try:
+                    while not stop.is_set():
+                        b = free.get()
+                        if b is None:
+                            return
+                        n = r.read_into(b)
+                        q.put((b, n))
+                        if not n:
+                            return
+                except BaseException as e:  # noqa: BLE001
+                    q.put(e)
+
+            t = threading.Thread(target=reader, name="SwiftCopy-verify", daemon=True)
+            t.start()
+            try:
+                while True:
+                    self._check()
+                    try:
+                        got = q.get(timeout=0.1)
+                    except queue.Empty:
+                        continue
+                    if isinstance(got, BaseException):
+                        raise got
+                    b, n = got
+                    if not n:
+                        return h.digest()
+                    h.update(memoryview(b)[:n])
+                    free.put(b)
+            finally:
+                stop.set()
+                free.put(None)
+                t.join(5)
+                if not t.is_alive():
+                    for b in bufs:
+                        r.free_buffer(b)
+
     def _verify(self, item: TransferItem, part: str, src_hash: Optional[bytes]) -> None:
         item.status = Status.VERIFYING
         if src_hash is None:
             src_hash = self._hash_file(item.src)
-        if self._hash_file(part) != src_hash:
+        if self._hash_from_disk(part) != src_hash:
             try:
                 _remove(part)
             except OSError:

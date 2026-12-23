@@ -20,7 +20,7 @@ import sys
 import threading
 import time
 
-from . import integration
+from . import dragdrop, integration
 from .log import log
 
 WM_TIMER, WM_APP = 0x113, 0x8000
@@ -34,6 +34,15 @@ CHECK_MS = 5_000
 WM_PASSED = WM_APP + 1  # a Ctrl+V in Explorer we left to Windows (logged outside the hook)
 REASONS = {1: "no focused control", 2: "focus wasn't on the file list", 3: "clipboard had no files"}
 NAV_PANE_FOCUS = {"SysTreeView32"}  # Explorer's left-hand folder tree
+
+# Mouse: drag & drop and Paste-button takeover (see dragdrop.py)
+WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP = 0x200, 0x201, 0x202, 0x204, 0x205
+LLMHF_INJECTED = 0x1
+MOUSE_TAG = 0x5357_FFFD           # our own replayed clicks - the mouse watcher lets them through
+WM_DRAG_START = WM_APP + 2        # a drag began in Explorer: find out what's selected
+WM_DROP_CHECK = WM_APP + 3        # a drop is being held: decide who copies
+WM_CLICK_CHECK = WM_APP + 4       # a click on a menu / command bar is held: is it Paste?
+MOUSE_REARM_MS = 30_000
 
 
 # --------------------------------------------------------------------- talking to SwiftCopy
@@ -133,6 +142,17 @@ class HookLoop:
         self.blind_ticks = 0
         self.tag = CANARY_FAMILY | (os.getpid() & 0xFFFF)
         self.passed_focus = ""
+        self.drag_on = True       # take over drag and drop
+        self.menus_on = True      # take over Windows' Paste menu item / button
+        self.press = None         # the button press that may become a drag
+        self.held = None          # a drop or click we're holding while we decide
+        self.swallow_up = 0.0     # swallow the matching button-up until this time
+        self.last_rclick = None   # (root, x, y, time) of the last right-click in a file list
+
+    def status_drag(self, text: str) -> None:
+        log("Drag & drop: " + text)
+        threading.Thread(target=send_to_app, args=(self.pipe, {"type": "helper_status", "text": text}),
+                         daemon=True).start()
 
     def status(self, text: str) -> None:
         log("Ctrl+V " + text)
@@ -290,6 +310,11 @@ class HookLoop:
         if not hook:
             return 2
         log(f"Ctrl+V takeover is on (helper process {os.getpid()})")
+        mouse = MouseWatcher(self, user32, kernel32, INPUT, MOUSEINPUT, KEYBDINPUT, tid, cls)
+        mhook = mouse.arm(None) if (self.drag_on or self.menus_on) else None
+        if mhook:
+            log("drag & drop / Paste-button takeover is on")
+        last_mouse_arm = time.monotonic()
         user32.SetTimer(None, 0, CHECK_MS, None)
         sent_ok = send_canary()
         msg = wintypes.MSG()
@@ -297,6 +322,9 @@ class HookLoop:
             if msg.message == WM_APP:
                 threading.Thread(target=handle_paste, args=(self.pipe, int(msg.wParam), self.status),
                                  name="SwiftCopy-Paste", daemon=True).start()
+                continue
+            if msg.message in (WM_DRAG_START, WM_DROP_CHECK, WM_CLICK_CHECK):
+                mouse.dispatch(int(msg.message))
                 continue
             if msg.message == WM_PASSED:
                 why = REASONS.get(int(msg.wParam), "unknown")
@@ -307,6 +335,9 @@ class HookLoop:
             if msg.message == WM_TIMER:
                 if parent and kernel32.WaitForSingleObject(parent, 0) == 0:  # SwiftCopy has closed
                     break
+                if mhook and time.monotonic() - last_mouse_arm > MOUSE_REARM_MS / 1000:
+                    mhook = mouse.arm(mhook) or mhook   # Windows can drop a slow hook silently
+                    last_mouse_arm = time.monotonic()
                 # Self-check: if our last F24 check press never reached the hook,
                 # Windows may have removed the hook - put it back. But Windows also drops
                 # synthetic key presses (never the real ones) while an admin window is in
@@ -352,8 +383,278 @@ class HookLoop:
             user32.TranslateMessage(ctypes.byref(msg))
             user32.DispatchMessageW(ctypes.byref(msg))
         user32.UnhookWindowsHookEx(hook)
+        if mhook:
+            user32.UnhookWindowsHookEx(mhook)
         log("Ctrl+V takeover is off (helper closed)")
         return 0
+
+
+class MouseWatcher:
+    """Low-level mouse hook for drag & drop and Paste-menu takeover.
+
+    The hook callback only looks at window classes and posts messages - anything slow
+    (asking Explorer what's selected, what's under the mouse) runs on worker threads.
+    A drop or click we're unsure about is *held* (its button event swallowed) while a
+    worker decides; then we either replay it so Windows gets it exactly as before, or
+    cancel Windows' drag (Esc) and let SwiftCopy do the copy."""
+
+    def __init__(self, loop, user32, kernel32, INPUT, MOUSEINPUT, KEYBDINPUT, tid, cls):
+        import ctypes
+        from ctypes import wintypes
+        self.loop, self.u, self.k = loop, user32, kernel32
+        self.INPUT, self.MI, self.KI = INPUT, MOUSEINPUT, KEYBDINPUT
+        self.tid, self.cls = tid, cls
+        LRESULT = ctypes.c_ssize_t
+        self.HOOKPROC = ctypes.WINFUNCTYPE(LRESULT, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
+
+        class MSLLHOOKSTRUCT(ctypes.Structure):
+            _fields_ = [("pt", wintypes.POINT), ("mouseData", wintypes.DWORD),
+                        ("flags", wintypes.DWORD), ("time", wintypes.DWORD),
+                        ("dwExtraInfo", ctypes.c_size_t)]
+
+        self.MS = MSLLHOOKSTRUCT
+        user32.WindowFromPoint.argtypes = [wintypes.POINT]
+        user32.WindowFromPoint.restype = wintypes.HWND
+        user32.GetSystemMetrics.argtypes = [ctypes.c_int]
+        self.cx = max(4, user32.GetSystemMetrics(68))  # SM_CXDRAG
+        self.cy = max(4, user32.GetSystemMetrics(69))  # SM_CYDRAG
+        self.cb = self.HOOKPROC(self.proc)
+        self._explorer_pids: dict = {}
+
+    # ---------------------------------------------------------------- hook plumbing
+    def arm(self, old):
+        import ctypes
+        if old:
+            self.u.UnhookWindowsHookEx(old)
+        h = self.u.SetWindowsHookExW(14, self.cb, self.k.GetModuleHandleW(None), 0)  # WH_MOUSE_LL
+        if not h:
+            log(f"helper: mouse hook failed, error {ctypes.get_last_error()}")
+        return h
+
+    def _post(self, msg):
+        self.u.PostThreadMessageW(self.tid, msg, 0, 0)
+
+    def _at(self, x, y):
+        from ctypes import wintypes
+        hwnd = self.u.WindowFromPoint(wintypes.POINT(x, y))
+        if not hwnd:
+            return 0, "", 0, ""
+        root = self.u.GetAncestor(hwnd, 2) or hwnd
+        return hwnd, self.cls(hwnd), root, self.cls(root)
+
+    def _is_explorer(self, hwnd) -> bool:
+        """Does this window belong to explorer.exe? (cached per process id)"""
+        import ctypes
+        from ctypes import wintypes
+        pid = wintypes.DWORD()
+        self.u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        pid = pid.value
+        if pid not in self._explorer_pids:
+            name = ""
+            h = self.k.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+            if h:
+                buf = ctypes.create_unicode_buffer(520)
+                size = wintypes.DWORD(520)
+                if ctypes.windll.kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
+                    name = os.path.basename(buf.value).lower()
+                ctypes.windll.kernel32.CloseHandle(h)
+            if len(self._explorer_pids) > 64:
+                self._explorer_pids.clear()
+            self._explorer_pids[pid] = name == "explorer.exe"
+        return self._explorer_pids[pid]
+
+    def _down(self, vk) -> bool:
+        return bool(self.u.GetAsyncKeyState(vk) & 0x8000)
+
+    def proc(self, n_code, w_param, l_param):  # noqa: C901 - one quick state machine
+        import ctypes
+        lp = self.loop
+        try:
+            if n_code != 0:
+                return self.u.CallNextHookEx(None, n_code, w_param, l_param)
+            ms = ctypes.cast(l_param, ctypes.POINTER(self.MS)).contents
+            if ms.flags & LLMHF_INJECTED and ms.dwExtraInfo == MOUSE_TAG:
+                return self.u.CallNextHookEx(None, n_code, w_param, l_param)
+            x, y = ms.pt.x, ms.pt.y
+            if w_param in (WM_LBUTTONDOWN, WM_RBUTTONDOWN):
+                if lp.held is not None:
+                    return self.u.CallNextHookEx(None, n_code, w_param, l_param)
+                hwnd, c, root, rc = self._at(x, y)
+                left = w_param == WM_LBUTTONDOWN
+                if (left and lp.menus_on and c in dragdrop.MENU_CLASSES
+                        and self.u.IsClipboardFormatAvailable(CF_HDROP) and self._is_explorer(hwnd)):
+                    fg = self.u.GetForegroundWindow()
+                    fg_root = self.u.GetAncestor(fg, 2) or fg if fg else 0
+                    lp.held = {"kind": "click", "x": x, "y": y, "cls": c,
+                               "root": int(fg_root or 0), "up": False}
+                    self._post(WM_CLICK_CHECK)
+                    return 1
+                if not left and dragdrop.is_file_view(c, rc):
+                    lp.last_rclick = (int(root), x, y, time.monotonic())
+                if lp.drag_on and dragdrop.is_file_view(c, rc) and rc in integration.EXPLORER_CLASSES:
+                    lp.press = {"left": left, "x": x, "y": y, "root": int(root),
+                                "dragging": False, "paths": None}
+                else:
+                    lp.press = None
+            elif w_param == WM_MOUSEMOVE:
+                p = lp.press
+                if p is not None and not p["dragging"] and (
+                        abs(x - p["x"]) > self.cx or abs(y - p["y"]) > self.cy):
+                    p["dragging"] = True
+                    self._post(WM_DRAG_START)
+            elif w_param in (WM_LBUTTONUP, WM_RBUTTONUP):
+                left = w_param == WM_LBUTTONUP
+                h = lp.held
+                if h is not None and h["kind"] == "click" and left and not h["up"]:
+                    h["up"] = True
+                    return 1  # the click is on hold: hold its release too
+                if left and time.monotonic() < lp.swallow_up:
+                    lp.swallow_up = 0.0
+                    return 1  # release of a Paste click SwiftCopy already handled
+                p, lp.press = lp.press, None
+                if (p is not None and p["dragging"] and p["left"] == left and p["paths"]
+                        and h is None):
+                    hwnd, c, root, rc = self._at(x, y)
+                    if dragdrop.is_file_view(c, rc):
+                        lp.held = {"kind": "drop", "left": left, "x": x, "y": y, "root": int(root),
+                                   "paths": p["paths"], "ctrl": self._down(VK_CONTROL),
+                                   "shift": self._down(VK_SHIFT), "alt": self._down(VK_MENU)}
+                        self._post(WM_DROP_CHECK)
+                        return 1  # Windows' drag waits while we decide
+        except Exception:  # noqa: BLE001 - a hook must never raise
+            pass
+        return self.u.CallNextHookEx(None, n_code, w_param, l_param)
+
+    # ---------------------------------------------------------------- input helpers
+    def send_mouse(self, *flags):
+        import ctypes
+        arr = (self.INPUT * len(flags))()
+        for i, f in enumerate(flags):
+            arr[i].type = 0  # INPUT_MOUSE
+            arr[i].u.mi = self.MI(0, 0, 0, f, 0, MOUSE_TAG)
+        self.u.SendInput(len(flags), arr, ctypes.sizeof(self.INPUT))
+
+    def send_key(self, vk):
+        import ctypes
+        arr = (self.INPUT * 2)()
+        for i, f in enumerate((0, 2)):
+            arr[i].type = 1
+            arr[i].u.ki = self.KI(vk, 0, f, 0, integration.PASSTHROUGH_TAG)
+        self.u.SendInput(2, arr, ctypes.sizeof(self.INPUT))
+
+    def release(self, left: bool):
+        self.send_mouse(0x0004 if left else 0x0010)  # MOUSEEVENTF_LEFTUP / RIGHTUP
+
+    def cancel_drag(self, left: bool):
+        """Esc while the button is still (as far as Windows knows) down cancels Windows'
+        drag; then let go of the button."""
+        self.send_key(0x1B)  # VK_ESCAPE
+        time.sleep(0.03)
+        self.release(left)
+
+    # ---------------------------------------------------------------- the decisions
+    def dispatch(self, msg):
+        target = {WM_DRAG_START: self._fetch_selection, WM_DROP_CHECK: self._decide_drop,
+                  WM_CLICK_CHECK: self._decide_click}[msg]
+        threading.Thread(target=target, name="SwiftCopy-mouse", daemon=True).start()
+
+    def _fetch_selection(self):
+        p = self.loop.press
+        if p is None:
+            return
+        paths = dragdrop.selected_paths(p["root"])
+        if self.loop.press is p:
+            p["paths"] = paths
+
+    def _decide_drop(self):
+        lp = self.loop
+        h = lp.held
+        if h is None:
+            return
+        try:
+            paths = h["paths"]
+            folder, detail = dragdrop.folder_under_point(h["root"], h["x"], h["y"])
+            why = dragdrop.drop_refusal(paths, folder)
+            if why or folder is None:
+                lp.status_drag(f"drop left to Windows: {why or detail}")
+                self.release(h["left"])
+                return
+            if h["left"]:
+                op = dragdrop.drop_operation(h["ctrl"], h["shift"], h["alt"],
+                                             dragdrop.same_volume(paths, folder))
+                if op is None:
+                    lp.status_drag("drop left to Windows: making shortcuts")
+                    self.release(True)
+                    return
+                self.cancel_drag(True)
+                self._hand_over(paths, folder, op == "move", detail)
+            else:
+                self.cancel_drag(False)
+                choice = dragdrop.right_drag_menu(h["x"], h["y"])
+                if choice in ("copy", "move"):
+                    self._hand_over(paths, folder, choice == "move", detail)
+                elif choice in ("win_copy", "win_move"):
+                    dragdrop.windows_copy(paths, folder, move=choice == "win_move")
+                elif choice == "shortcut":
+                    dragdrop.make_shortcuts(paths, folder)
+        except Exception as e:  # noqa: BLE001
+            lp.status_drag(f"drop error {e!r} - left to Windows")
+            try:
+                self.release(h["left"])
+            except Exception:  # noqa: BLE001
+                pass
+        finally:
+            lp.held = None
+
+    def _hand_over(self, paths, folder, move, detail):
+        if send_to_app(self.loop.pipe, {"type": "explorer_paste", "paths": paths,
+                                        "dest": folder, "move": move}):
+            self.loop.status_drag(f"{len(paths)} item(s) dragged - SwiftCopy is "
+                                  f"{'moving' if move else 'copying'} them into {folder} ({detail})")
+        else:  # SwiftCopy didn't answer: do it the Windows way so nothing is lost
+            dragdrop.windows_copy(paths, folder, move=move)
+
+    def _decide_click(self):
+        lp = self.loop
+        h = lp.held
+        if h is None:
+            return
+        handled = False
+        try:
+            if dragdrop.is_paste_element(dragdrop.chain_at(h["x"], h["y"])):
+                paths, cut = read_clipboard_files()
+                root = h["root"]
+                rc = lp.last_rclick
+                use_rc = (rc is not None and rc[0] == root and time.monotonic() - rc[3] < 60
+                          and h["cls"] != "Microsoft.UI.Content.DesktopChildSiteBridge"
+                          and h["cls"] != "NetUIHWND")  # command bar / ribbon: no right-click
+                folder, detail = dragdrop.paste_target(root, (rc[1], rc[2]) if use_rc else None)
+                if paths and folder:
+                    handled = True
+                    if h["cls"] not in ("Microsoft.UI.Content.DesktopChildSiteBridge", "NetUIHWND"):
+                        self.send_key(0x1B)  # close the menu
+                    if not h["up"]:
+                        lp.swallow_up = time.monotonic() + 2
+                    if send_to_app(lp.pipe, {"type": "explorer_paste", "paths": paths,
+                                             "dest": folder, "move": cut}):
+                        lp.status(f"Paste click: {len(paths)} item(s) "
+                                  f"{'moved' if cut else 'copied'} into {folder} ({detail})")
+                        if cut:
+                            clear_clipboard()
+                    else:
+                        handled = False
+                        lp.swallow_up = 0.0
+                else:
+                    lp.status(f"Paste click left to Windows ({detail})")
+        except Exception as e:  # noqa: BLE001
+            lp.status(f"Paste click check failed ({e!r}) - left to Windows")
+        finally:
+            if not handled:
+                if h["up"]:
+                    self.send_mouse(0x0002, 0x0004)  # replay the whole click
+                else:
+                    self.send_mouse(0x0002)          # replay the press; the release follows
+            lp.held = None
 
 
 def check_blocked() -> str:
@@ -449,6 +750,8 @@ def main(argv=None) -> int:
     p.add_argument("--hook-helper", action="store_true")
     p.add_argument("--parent", type=int, default=0)
     p.add_argument("--pipe", required=True)
+    p.add_argument("--drag", default="on")
+    p.add_argument("--menus", default="on")
     args = p.parse_args(sys.argv[1:] if argv is None else argv)
     if not integration.IS_WIN:
         return 1
@@ -461,7 +764,24 @@ def main(argv=None) -> int:
         pythoncom.CoInitialize()
     except Exception:  # noqa: BLE001
         pass
-    return HookLoop(args.pipe, args.parent).run()
+    set_dpi_aware()
+    loop = HookLoop(args.pipe, args.parent)
+    loop.drag_on = args.drag != "off"
+    loop.menus_on = args.menus != "off"
+    return loop.run()
+
+
+def set_dpi_aware() -> None:
+    """Mouse positions from the hook and UI Automation must use the same (real pixel)
+    coordinates on scaled / multi-monitor screens."""
+    import ctypes
+    try:
+        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))  # PER_MONITOR_AWARE_V2
+    except Exception:  # noqa: BLE001
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        except Exception:  # noqa: BLE001
+            pass
 
 
 if __name__ == "__main__":

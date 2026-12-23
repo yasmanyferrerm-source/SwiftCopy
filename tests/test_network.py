@@ -282,7 +282,7 @@ def test_fast_engine_refusal_falls_back_to_plain_copy(tmp_path, monkeypatch):
 
     monkeypatch.setattr(netpath, "native_copy", refuse)
     lines = []
-    e = CopyEngine()
+    e = CopyEngine(Settings(verify=False))  # with verify on, SwiftCopy's own copy is used anyway
     e.log = lines.append
     e.add_job([src], str(tmp_path / "d"))
     assert e.wait(30)
@@ -308,3 +308,46 @@ def test_errors_are_logged_with_code(tmp_path, monkeypatch):
     assert e.wait(30)
     monkeypatch.setattr(builtins, "open", real_open)
     assert any("Access is denied" in ln and "f.txt" in ln for ln in lines)
+
+
+# ------------------------------------------------------------------ verification
+def test_verify_is_on_by_default_and_reads_copy_from_disk(tmp_path, monkeypatch):
+    assert Settings().verify
+    src = write(str(tmp_path / "s" / "a.bin"), os.urandom(3 * 1024 * 1024))
+    reads = []
+    real = netpath.UnbufferedReader
+
+    class Spy(real):
+        def __init__(self, path):
+            reads.append(path)
+            super().__init__(path)
+
+    monkeypatch.setattr(netpath, "UnbufferedReader", Spy)
+    e = CopyEngine()
+    e.add_job([src], str(tmp_path / "d"))
+    assert e.wait(30)
+    assert e.items[0].status == Status.DONE
+    assert len(reads) == 1 and reads[0].endswith(".swcpart")  # only the copy is read back
+
+
+def test_verify_catches_a_bad_copy(tmp_path, monkeypatch):
+    src = write(str(tmp_path / "s" / "a.bin"), os.urandom(500_000))
+    monkeypatch.setattr(CopyEngine, "_hash_from_disk", lambda self, p: b"not the same")
+    e = CopyEngine(Settings(on_error=ErrorAction.SKIP))
+    e.add_job([src], str(tmp_path / "d"))
+    assert e.wait(30)
+    assert e.items[0].status == Status.ERROR
+    assert "Verification failed" in e.items[0].error
+    assert not (tmp_path / "d" / "a.bin").exists()
+    assert not list((tmp_path / "d").glob("*.swcpart"))
+
+
+def test_move_on_same_drive_is_still_a_rename_with_verify(tmp_path, monkeypatch):
+    src = write(str(tmp_path / "s" / "big.bin"), os.urandom(2_000_000))
+    called = []
+    monkeypatch.setattr(CopyEngine, "_hash_from_disk", lambda self, p: called.append(p) or b"")
+    e = CopyEngine()
+    e.add_job([src], str(tmp_path / "d"), move=True)
+    assert e.wait(30)
+    assert e.items[0].status == Status.DONE
+    assert not called and not os.path.exists(src)

@@ -780,6 +780,8 @@ class MainWindow(QMainWindow):
         # small helper process (see hookhelper.py) so Windows never drops it for being slow;
         # the helper sends each paste here over the app's local pipe.
         self.paste_hook = HelperProcess(integration.pipe_name())
+        self.paste_hook.options = {"drag": _truthy(self.store.value("take_drag", True)),
+                                   "menus": _truthy(self.store.value("take_menus", True))}
         if integration.IS_WIN and _truthy(self.store.value("intercept_paste", True)):
             self.paste_hook.install()
         self.helper_timer = QTimer(self)
@@ -1259,7 +1261,8 @@ class MainWindow(QMainWindow):
             form.addWidget(wdg, r, 1)
         form.setColumnStretch(2, 1)
         gl.addLayout(form)
-        self.set_verify = QCheckBox("Check every copy against the original (slower, catches bad copies)")
+        self.set_verify = QCheckBox("Check every copy against the original, read back from the disk "
+                                    "(recommended - catches bad copies)")
         self.set_verify.setChecked(s.verify)
         self.set_times = QCheckBox("Keep the original modified dates")
         self.set_times.setChecked(s.keep_timestamps)
@@ -1286,6 +1289,12 @@ class MainWindow(QMainWindow):
         win = integration.IS_WIN
         self.int_paste = QCheckBox("Use SwiftCopy when I press Ctrl+V in File Explorer or on the desktop")
         self.int_paste.setChecked(win and self.paste_hook.active)
+        self.int_drag = QCheckBox("Use SwiftCopy when I drag files between folders (right-drag shows "
+                                  "SwiftCopy's menu)")
+        self.int_drag.setChecked(win and self.paste_hook.options["drag"])
+        self.int_menus = QCheckBox("Use SwiftCopy for Windows' own Paste (right-click menu and the "
+                                   "Paste button)")
+        self.int_menus.setChecked(win and self.paste_hook.options["menus"])
         self.int_menu = QCheckBox("Show “Paste with SwiftCopy” when I right-click a folder")
         self.int_menu.setChecked(integration.context_menu_enabled())
         self.int_sendto = QCheckBox("Show SwiftCopy in the right-click “Send to” menu")
@@ -1294,7 +1303,8 @@ class MainWindow(QMainWindow):
         self.int_startup.setChecked(integration.autostart_enabled())
         self.int_tray = QCheckBox("Keep SwiftCopy running in the tray when I close the window")
         self.int_tray.setChecked(_truthy(self.store.value("keep_in_tray", True)))
-        for cb in (self.int_paste, self.int_menu, self.int_sendto, self.int_startup, self.int_tray):
+        for cb in (self.int_paste, self.int_drag, self.int_menus, self.int_menu, self.int_sendto,
+                   self.int_startup, self.int_tray):
             cb.setEnabled(win if cb is not self.int_tray else self.tray is not None)
             gl.addWidget(cb)
         if self.packaged:
@@ -1309,15 +1319,15 @@ class MainWindow(QMainWindow):
             row.addWidget(startup_btn)
             gl.addLayout(row)
         self.int_paste.toggled.connect(self._toggle_paste_hook)
+        self.int_drag.toggled.connect(lambda on: self._set_takeover("drag", on))
+        self.int_menus.toggled.connect(lambda on: self._set_takeover("menus", on))
         self.int_menu.toggled.connect(lambda on: self._apply_integration(integration.set_context_menu, on))
         self.int_sendto.toggled.connect(self._toggle_sendto)
         self.int_startup.toggled.connect(lambda on: self._apply_integration(integration.set_autostart, on))
         self.int_tray.toggled.connect(lambda on: self.store.setValue("keep_in_tray", on))
-        tail = ("drop files on SwiftCopy's window or use its Paste button for those." if self.packaged
-                else "use right-click → Paste with SwiftCopy for those.")
-        gl.addWidget(label("SwiftCopy takes over Ctrl+V only. Dragging files with the mouse, and "
-                           "Paste from Explorer's own right-click menu or toolbar, still use Windows' "
-                           "copy — " + tail, "muted", wrap=True))
+        gl.addWidget(label("When SwiftCopy isn't sure where a drop or paste should go (a zip, This "
+                           "PC, a phone, another program...) it hands it to Windows' own copier. "
+                           "Dragging from the desktop also stays with Windows.", "muted", wrap=True))
         lay.addWidget(g)
 
         g, gl = group("Troubleshooting")
@@ -1395,7 +1405,7 @@ class MainWindow(QMainWindow):
             retries=get("retries", d.retries, int),
             buffer_kb=get("buffer_kb", d.buffer_kb, int),
             speed_limit_kbps=get("speed_limit_kbps", d.speed_limit_kbps, int),
-            verify=_truthy(st.value("verify", d.verify)),
+            verify=_truthy(st.value("verify", d.verify)) or not _truthy(st.value("verify_v2", False)),
             keep_timestamps=_truthy(st.value("keep_timestamps", d.keep_timestamps)),
             network_wait_s=get("network_wait_s", d.network_wait_s, int),
             parallel_small=_truthy(st.value("parallel_small", d.parallel_small)),
@@ -1421,6 +1431,7 @@ class MainWindow(QMainWindow):
         st.setValue("buffer_kb", s.buffer_kb)
         st.setValue("speed_limit_kbps", s.speed_limit_kbps)
         st.setValue("verify", s.verify)
+        st.setValue("verify_v2", True)  # 1.8: verify became the default once for everyone
         st.setValue("keep_timestamps", s.keep_timestamps)
         st.setValue("network_wait_s", s.network_wait_s)
         st.setValue("parallel_small", s.parallel_small)
@@ -1451,6 +1462,16 @@ class MainWindow(QMainWindow):
                 self.int_tray.setChecked(True)  # the takeover needs SwiftCopy to stay running
         else:
             self.paste_hook.uninstall()
+
+    def _set_takeover(self, key: str, on: bool) -> None:
+        """Drag & drop / Paste-menu takeover live in the helper: restart it with the change."""
+        self.store.setValue({"drag": "take_drag", "menus": "take_menus"}[key], on)
+        self.paste_hook.options[key] = on
+        if self.paste_hook.enabled:
+            self.paste_hook.uninstall()
+            self.paste_hook.install()
+        if on and not self.int_paste.isChecked():
+            self.int_paste.setChecked(True)  # the takeover runs in the same helper as Ctrl+V
 
     def open_log(self):
         if not os.path.exists(log_path()):

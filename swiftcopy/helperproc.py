@@ -10,8 +10,10 @@ from . import integration
 from .log import log
 
 
-def helper_command(pipe: str) -> list[str]:
+def helper_command(pipe: str, options: dict | None = None) -> list[str]:
     args = ["--hook-helper", "--parent", str(os.getpid()), "--pipe", pipe]
+    for key, on in (options or {}).items():  # e.g. drag / menus takeover on or off
+        args += [f"--{key}", "on" if on else "off"]
     if getattr(sys, "frozen", False):
         return [sys.executable] + args  # SwiftCopy.exe --hook-helper ...
     return [sys.executable, "-m", "swiftcopy.hookhelper"] + args
@@ -31,6 +33,7 @@ class HelperProcess:
         self._fast_failures = 0
         self._started_at = 0.0
         self.elsewhere = False  # another SwiftCopy's helper is already watching Ctrl+V
+        self.options: dict = {"drag": True, "menus": True}
 
     @property
     def active(self) -> bool:
@@ -46,7 +49,7 @@ class HelperProcess:
             env["PYTHONPATH"] = root + os.pathsep + env.get("PYTHONPATH", "")
         try:
             self.proc = subprocess.Popen(
-                helper_command(self.pipe), env=env, close_fds=True,
+                helper_command(self.pipe, self.options), env=env, close_fds=True,
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except OSError as e:

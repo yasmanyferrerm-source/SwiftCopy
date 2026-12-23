@@ -33,6 +33,9 @@ jobs:
       - name: Run tests
         run: python -m pytest -q tests
 
+      - name: Prepare UI Automation wrapper (bundled into the app)
+        run: python -c "import comtypes.client as c; c.GetModule('UIAutomationCore.dll'); import comtypes.gen.UIAutomationClient"
+
       - name: Read version
         id: ver
         shell: bash
@@ -43,7 +46,7 @@ jobs:
           pyinstaller --noconfirm --clean --onedir --windowed
           --name SwiftCopy --icon assets/icon.ico
           --add-data "assets;assets"
-          --hidden-import win32com.client --hidden-import pythoncom --hidden-import pywintypes --hidden-import win32clipboard --hidden-import swiftcopy.hookhelper
+          --hidden-import win32com.client --hidden-import pythoncom --hidden-import pywintypes --hidden-import win32clipboard --hidden-import swiftcopy.hookhelper --hidden-import swiftcopy.dragdrop --hidden-import win32com.shell.shell --collect-submodules comtypes
           run_swiftcopy.py
 
       - name: Self-test the packaged app (Explorer folder lookup + Ctrl+V hook)
@@ -54,6 +57,15 @@ jobs:
           Get-Content $out
           if ($p.ExitCode -ne 0) { Write-Error "packaged self-test failed"; exit 1 }
 
+      - name: Set up the C++ compiler
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Build the Windows 11 right-click menu handler (SwiftCopyMenu.dll)
+        shell: cmd
+        run: |
+          cd packaging\menu
+          cl /nologo /LD /EHsc /O2 /W3 /DUNICODE /D_UNICODE SwiftCopyMenu.cpp /link /DEF:SwiftCopyMenu.def ole32.lib shell32.lib shlwapi.lib user32.lib /OUT:SwiftCopyMenu.dll
+
       - name: Build Microsoft Store package (.msix)
         shell: pwsh
         run: |
@@ -62,6 +74,7 @@ jobs:
           Remove-Item $layout -Recurse -Force -ErrorAction SilentlyContinue
           Copy-Item "dist\SwiftCopy" $layout -Recurse
           Copy-Item "packaging\msix\Assets" (Join-Path $layout "Assets") -Recurse
+          Copy-Item "packaging\menu\SwiftCopyMenu.dll" $layout
           (Get-Content "packaging\msix\AppxManifest.xml" -Raw).Replace("__VERSION__", $ver) |
             Set-Content (Join-Path $layout "AppxManifest.xml") -Encoding utf8
           $kit = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\makeappx.exe" |
@@ -86,7 +99,7 @@ jobs:
           pyinstaller --noconfirm --onefile --windowed
           --name SwiftCopy-Portable --icon assets/icon.ico
           --add-data "assets;assets"
-          --hidden-import win32com.client --hidden-import pythoncom --hidden-import pywintypes --hidden-import win32clipboard --hidden-import swiftcopy.hookhelper
+          --hidden-import win32com.client --hidden-import pythoncom --hidden-import pywintypes --hidden-import win32clipboard --hidden-import swiftcopy.hookhelper --hidden-import swiftcopy.dragdrop --hidden-import win32com.shell.shell --collect-submodules comtypes
           run_swiftcopy.py
 
       - name: Build installer
