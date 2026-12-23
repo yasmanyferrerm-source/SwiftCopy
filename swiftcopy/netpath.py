@@ -317,3 +317,97 @@ def native_copy(src: str, dst: str, on_progress: Callable[[int], None], *,
         except OSError:
             pass
         raise raised[0]
+
+
+# ------------------------------------------------ reading a copy back from the disk
+class UnbufferedReader:
+    """Read a file straight from the disk (FILE_FLAG_NO_BUFFERING), never from Windows'
+    memory cache - so verifying a copy checks what really landed on the disk.
+    Falls back to a normal read on other systems or if Windows refuses."""
+
+    CHUNK = 4 * 1024 * 1024  # multiple of any sector size
+
+    def __init__(self, path: str):
+        self.path = path
+        self._h = None
+        self._f = None
+        if IS_WIN:
+            import ctypes
+            from ctypes import wintypes
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.CreateFileW.restype = wintypes.HANDLE
+            k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                                        wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD,
+                                        wintypes.HANDLE]
+            k32.ReadFile.argtypes = [wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD,
+                                     ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID]
+            k32.VirtualAlloc.restype = wintypes.LPVOID
+            k32.VirtualAlloc.argtypes = [wintypes.LPVOID, ctypes.c_size_t, wintypes.DWORD,
+                                         wintypes.DWORD]
+            k32.VirtualFree.argtypes = [wintypes.LPVOID, ctypes.c_size_t, wintypes.DWORD]
+            self._k32 = k32
+            GENERIC_READ, SHARE_RW, OPEN_EXISTING = 0x80000000, 0x3, 3
+            NO_BUFFERING, SEQUENTIAL = 0x20000000, 0x08000000
+            h = k32.CreateFileW(path, GENERIC_READ, SHARE_RW, None, OPEN_EXISTING,
+                                NO_BUFFERING | SEQUENTIAL, None)
+            if h and h != wintypes.HANDLE(-1).value:
+                self._h = h
+        if self._h is None:
+            self._f = open(path, "rb", buffering=0)  # noqa: SIM115
+        self.unbuffered = self._h is not None
+        self.size = os.path.getsize(path)
+        self.pos = 0
+
+    def new_buffer(self):
+        """A buffer the right shape for read_into (page-aligned when unbuffered)."""
+        if self._h is None:
+            return memoryview(bytearray(self.CHUNK))
+        import ctypes
+        addr = self._k32.VirtualAlloc(None, self.CHUNK, 0x3000, 0x04)  # COMMIT|RESERVE, RW
+        if not addr:
+            raise MemoryError("no memory for the verify buffer")
+        arr = (ctypes.c_char * self.CHUNK).from_address(addr)
+        arr._swc_addr = addr  # freed in free_buffer
+        return arr
+
+    def free_buffer(self, buf) -> None:
+        addr = getattr(buf, "_swc_addr", None)
+        if addr:
+            self._k32.VirtualFree(addr, 0, 0x8000)  # MEM_RELEASE
+
+    def read_into(self, buf) -> int:
+        if self.pos >= self.size:
+            return 0  # don't ask past the end: unaligned reads there fail on some shares
+        if self._h is None:
+            n = self._f.readinto(buf)
+            self.pos += n
+            return n
+        import ctypes
+        from ctypes import wintypes
+        got = wintypes.DWORD(0)
+        if not self._k32.ReadFile(self._h, ctypes.addressof(buf), self.CHUNK, ctypes.byref(got), None):
+            err = ctypes.get_last_error()
+            if err == 38:  # ERROR_HANDLE_EOF
+                return 0
+            raise ctypes.WinError(err)
+        self.pos += got.value
+        return got.value
+
+    def close(self) -> None:
+        if self._h is not None:
+            self._k32.CloseHandle(wintypes_handle(self._h))  # noqa
+            self._h = None
+        if self._f is not None:
+            self._f.close()
+            self._f = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        self.close()
+
+
+def wintypes_handle(h):
+    from ctypes import wintypes
+    return wintypes.HANDLE(h)

@@ -6,8 +6,11 @@
   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
   xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
   xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+  xmlns:desktop4="http://schemas.microsoft.com/appx/manifest/desktop/windows10/4"
+  xmlns:desktop5="http://schemas.microsoft.com/appx/manifest/desktop/windows10/5"
+  xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
-  IgnorableNamespaces="uap uap10 desktop rescap">
+  IgnorableNamespaces="uap uap10 desktop desktop4 desktop5 com rescap">
 
   <Identity
     Name="yasmanyfmSoft.SwiftCopy"
@@ -50,6 +53,26 @@
           uap10:Parameters="--tray">
           <desktop:StartupTask TaskId="SwiftCopyStartup" Enabled="true" DisplayName="SwiftCopy" />
         </desktop:Extension>
+        <!-- "Paste with SwiftCopy" in the Windows 11 right-click menu (folders and folder
+             background). The handler is SwiftCopyMenu.dll (packaging/menu); it only shows
+             while files are on the clipboard. -->
+        <desktop4:Extension Category="windows.fileExplorerContextMenus">
+          <desktop4:FileExplorerContextMenus>
+            <desktop5:ItemType Type="Directory">
+              <desktop5:Verb Id="SwiftCopyPaste" Clsid="C07A55DB-33C3-4F33-B707-5237805453F8" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type="Directory\Background">
+              <desktop5:Verb Id="SwiftCopyPasteHere" Clsid="C07A55DB-33C3-4F33-B707-5237805453F8" />
+            </desktop5:ItemType>
+          </desktop4:FileExplorerContextMenus>
+        </desktop4:Extension>
+        <com:Extension Category="windows.comServer">
+          <com:ComServer>
+            <com:SurrogateServer DisplayName="SwiftCopy right-click menu">
+              <com:Class Id="C07A55DB-33C3-4F33-B707-5237805453F8" Path="SwiftCopyMenu.dll" ThreadingModel="STA" />
+            </com:SurrogateServer>
+          </com:ComServer>
+        </com:Extension>
       </Extensions>
     </Application>
   </Applications>

@@ -9,7 +9,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 pytestmark = pytest.mark.skipif(os.name != "nt", reason="Windows only")
 
 from swiftcopy import netpath  # noqa: E402
-from swiftcopy.engine import CopyEngine, Settings, Status  # noqa: E402
+from swiftcopy.engine import CopyEngine, ErrorAction, Settings, Status  # noqa: E402
 
 
 def as_unc(path) -> str:
@@ -70,8 +70,8 @@ def test_copy_to_and_from_shared_folder(tmp_path, share):
     big = os.urandom(70 * 1024 * 1024)  # over RESUME_MIN
     (src / "big.bin").write_bytes(big)
 
-    # local -> share
-    e = CopyEngine()
+    # local -> share (problems are skipped, not asked about, so a failure shows up at once)
+    e = CopyEngine(Settings(on_error=ErrorAction.SKIP))
     e.add_job([str(src)], share + "\\up")
     assert e.wait(120)
     assert all(i.status == Status.DONE for i in e.items), [(i.src, i.error) for i in e.items if i.error]
@@ -80,14 +80,14 @@ def test_copy_to_and_from_shared_folder(tmp_path, share):
     assert (tmp_path / "up" / "local" / "big.bin").read_bytes() == big
 
     # share -> share (same server: the server does the copy)
-    e = CopyEngine(Settings(verify=True))
+    e = CopyEngine(Settings(verify=True, on_error=ErrorAction.SKIP))
     e.add_job([share + "\\up\\local"], share + "\\copy2")
     assert e.wait(120)
     assert all(i.status == Status.DONE for i in e.items), [(i.src, i.error) for i in e.items if i.error]
     assert (tmp_path / "copy2" / "local" / "big.bin").read_bytes() == big
 
     # move within the share
-    e = CopyEngine()
+    e = CopyEngine(Settings(on_error=ErrorAction.SKIP))
     e.add_job([share + "\\copy2\\local"], share + "\\moved", move=True)
     assert e.wait(120)
     assert all(i.status == Status.DONE for i in e.items)
@@ -102,3 +102,21 @@ def test_explorer_folder_check_accepts_share(share):
     assert result == i.FOLDER_OK and folder == share
     folder, result, _ = i.classify_folder("share", "", "file://localhost/" + share[12:].replace("\\", "/"))
     assert result == i.FOLDER_OK
+
+
+def test_read_back_from_disk_on_share(tmp_path, share):
+    """The verify read (unbuffered) must handle odd sizes and empty files on a share."""
+    for size in (0, 1, 511, 4096, 5 * 1024 * 1024 + 7):
+        data = os.urandom(size)
+        (tmp_path / f"f{size}.bin").write_bytes(data)
+        for root in (str(tmp_path), share):
+            with netpath.UnbufferedReader(os.path.join(root, f"f{size}.bin")) as r:
+                buf = r.new_buffer()
+                got = bytearray()
+                while True:
+                    n = r.read_into(buf)
+                    if not n:
+                        break
+                    got += bytes(memoryview(buf)[:n])
+                r.free_buffer(buf)
+            assert bytes(got) == data, (root, size)

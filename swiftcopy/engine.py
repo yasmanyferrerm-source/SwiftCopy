@@ -77,7 +77,7 @@ class Settings:
     retries: int = 3
     buffer_kb: int = 1024
     speed_limit_kbps: int = 0        # 0 = unlimited
-    verify: bool = False
+    verify: bool = True              # check every copy (the copy is read back from the disk)
     keep_timestamps: bool = True
     network_wait_s: int = 300        # wait this long for a dropped share to come back (0 = don't)
     parallel_small: bool = True      # copy small files several at a time
@@ -99,6 +99,8 @@ class TransferItem:
     done: int = 0
     final_dst: str = ""
     resume_from: int = 0             # bytes already safely in the .swcpart file
+    started: float = 0.0             # time.monotonic() when this file started (0 = not yet)
+    finished: float = 0.0            # time.monotonic() when it finished
 
 
 @dataclass
@@ -254,7 +256,10 @@ class CopyEngine:
         self._made_dirs: set = set()
         self._tls = threading.local()
         self._count_lock = threading.Lock()
+        self.log: Optional[Callable[[str], None]] = None  # diagnostic log (set by the app)
         self.waiting_for = ""       # share we're waiting to come back ("" = not waiting)
+        self.run_started: Optional[float] = None   # wall clock (time.time()) of this run
+        self.run_ended: Optional[float] = None     # wall clock when it finished (None = running)
 
     # ------------------------------------------------------------- public API
     def add_job(self, sources: list, dest: str, move: bool = False) -> int:
@@ -378,6 +383,8 @@ class CopyEngine:
 
     def _set_final(self, item: TransferItem, status: Status) -> None:
         """Move an item to a finished state and update the running totals."""
+        if status == Status.DONE and item.started:
+            item.finished = time.monotonic()
         with self._lock:
             was = item.status
             if was not in FINAL_STATES:
@@ -441,11 +448,14 @@ class CopyEngine:
             "current": cur,
             "errors": len(self.errors),
             "waiting_for": self.waiting_for,
+            "started_at": self.run_started,
+            "ended_at": self.run_ended,
         }
 
     # ---------------------------------------------------------------- worker
     def _run(self) -> None:
         start = time.monotonic()
+        self.run_started, self.run_ended = time.time(), None
         moved_bytes_at_start = self._transferred
         try:
             while True:
@@ -481,6 +491,7 @@ class CopyEngine:
                 self._current = None
                 self._scanning = False
                 self._samples.clear()
+                self.run_ended = time.time()
                 self.last_summary = {
                     "seconds": time.monotonic() - start,
                     "bytes": self._transferred - moved_bytes_at_start,
@@ -623,6 +634,8 @@ class CopyEngine:
 
         attempts = 0
         net_waits = 0
+        if not item.started:
+            item.started = time.monotonic()
         while True:
             item.status = Status.COPYING
             item.done = 0
@@ -724,7 +737,15 @@ class CopyEngine:
             return dst if differs else None
         return dst
 
+    def _log(self, msg: str) -> None:
+        try:
+            if self.log:
+                self.log(msg)
+        except Exception:  # noqa: BLE001 - logging must never break a copy
+            pass
+
     def _handle_error(self, item: TransferItem, exc: OSError, attempts: int) -> str:
+        self._log(f"error copying {item.src} -> {item.dst}: {_describe(exc)}")
         policy = self._error_all or self.settings.on_error
         if policy == ErrorAction.RETRY:
             if attempts < max(self.settings.retries, 0):
@@ -735,7 +756,7 @@ class CopyEngine:
                 return "retry"
             return "skip"
         if policy == ErrorAction.ASK:
-            msg = getattr(exc, "strerror", None) or str(exc)
+            msg = _friendly(exc, item)
             answer, apply_all = self._ask(Prompt("error", item, message=msg))
             answer = answer or "cancel"
             if apply_all and answer in ("skip", "cancel"):
@@ -821,14 +842,29 @@ class CopyEngine:
         self._ensure_dir(folder)
 
         # Fast path: a move on the same drive / share is just a rename.
-        if item.move and not self.settings.verify and self._try_rename(item, target, folder):
+        # (a rename moves no data, so there's nothing to verify)
+        if item.move and self._try_rename(item, target, folder):
             return
 
         part = target + PART_SUFFIX
         try:
+            src_hash = None
             if self._use_native(item, target):
-                self._copy_native(item, part, target)
-                src_hash = None
+                try:
+                    self._copy_native(item, part, target)
+                except OSError as e:
+                    if netpath.is_network_error(e):
+                        raise
+                    # Windows' engine refused (e.g. "access denied" because it also tries to
+                    # copy extra file data the destination won't take): try SwiftCopy's own
+                    # plain copy before calling it a failure.
+                    self._log(f"fast copy failed for {item.src} -> {target}: {_describe(e)}; "
+                              "trying the plain copy")
+                    if os.path.lexists(lp(part)):
+                        _remove(part)
+                    self._count(-item.done)
+                    item.done = 0
+                    src_hash = self._copy_stream(item, part, target)
             else:
                 src_hash = self._copy_stream(item, part, target)
             if self.settings.verify:
@@ -871,6 +907,10 @@ class CopyEngine:
 
     def _use_native(self, item: TransferItem, target: str) -> bool:
         if not self.settings.fast_engine or item.resume_from or not netpath.native_available():
+            return False
+        if self.settings.verify and not netpath.same_server(item.src, target):
+            # SwiftCopy's own copy fingerprints the original while copying, so verifying
+            # only has to read the copy back - cheaper than Windows' copy + reading both.
             return False
         if item.size >= RESUME_MIN and (netpath.is_network(item.src) or netpath.is_network(target)) \
                 and not netpath.same_server(item.src, target):
@@ -1027,11 +1067,60 @@ class CopyEngine:
                     return h.digest()
                 h.update(buf[:n])
 
+    def _hash_from_disk(self, path: str) -> bytes:
+        """Fingerprint a file read straight from the disk (not Windows' memory cache),
+        reading the next chunk while the last one is being hashed."""
+        h = hashlib.blake2b(digest_size=32)
+        with netpath.UnbufferedReader(lp(path)) as r:
+            bufs = [r.new_buffer(), r.new_buffer()]
+            q: queue.Queue = queue.Queue(maxsize=1)
+            free: queue.Queue = queue.Queue()
+            for b in bufs:
+                free.put(b)
+            stop = threading.Event()
+
+            def reader() -> None:
+                try:
+                    while not stop.is_set():
+                        b = free.get()
+                        if b is None:
+                            return
+                        n = r.read_into(b)
+                        q.put((b, n))
+                        if not n:
+                            return
+                except BaseException as e:  # noqa: BLE001
+                    q.put(e)
+
+            t = threading.Thread(target=reader, name="SwiftCopy-verify", daemon=True)
+            t.start()
+            try:
+                while True:
+                    self._check()
+                    try:
+                        got = q.get(timeout=0.1)
+                    except queue.Empty:
+                        continue
+                    if isinstance(got, BaseException):
+                        raise got
+                    b, n = got
+                    if not n:
+                        return h.digest()
+                    h.update(memoryview(b)[:n])
+                    free.put(b)
+            finally:
+                stop.set()
+                free.put(None)
+                t.join(5)
+                if not t.is_alive():
+                    for b in bufs:
+                        r.free_buffer(b)
+
     def _verify(self, item: TransferItem, part: str, src_hash: Optional[bytes]) -> None:
         item.status = Status.VERIFYING
         if src_hash is None:
             src_hash = self._hash_file(item.src)
-        if self._hash_file(part) != src_hash:
+        if self._hash_from_disk(part) != src_hash:
             try:
                 _remove(part)
             except OSError:
@@ -1160,6 +1249,7 @@ class CopyEngine:
                 return "later"  # already exists: follow the "file already exists" rules
             with self._lock:
                 self._current = item
+            item.started = time.monotonic()
             self._transfer(item, item.dst)
             item.final_dst = item.dst
             self._set_final(item, Status.DONE)
@@ -1184,3 +1274,39 @@ class CopyEngine:
                         os.rmdir(root)
                     except OSError:
                         pass  # not empty (something was skipped) - leave it
+
+
+def _describe(exc: BaseException) -> str:
+    """Error with its Windows code and the path involved, for the log."""
+    code = getattr(exc, "winerror", None) or getattr(exc, "errno", None)
+    where = getattr(exc, "filename", None)
+    text = getattr(exc, "strerror", None) or str(exc)
+    return f"[{code}] {text}" + (f" ({where})" if where else "")
+
+
+def _friendly(exc: BaseException, item: "TransferItem") -> str:
+    msg = getattr(exc, "strerror", None) or str(exc)
+    code = getattr(exc, "winerror", None)
+    if code == 5 or isinstance(exc, PermissionError):
+        side = getattr(exc, "filename", "") or ""
+        into = os.path.dirname(item.dst)
+        if side and os.path.normcase(str(side)).startswith(os.path.normcase(into)) or not side:
+            return (f"{msg}\n\nWindows won't let SwiftCopy write into {into}. On a shared "
+                    "folder this usually means the account you connect with may only read "
+                    "there, or the server's antivirus blocked this file.")
+        return f"{msg}\n\nWindows won't let SwiftCopy open the original file (it may be in use or protected)."
+    return msg
+
+
+def item_speed(item: "TransferItem", now: Optional[float] = None) -> Optional[float]:
+    """Bytes per second for one file: its average once done, live while copying.
+    None when there's nothing meaningful to show (not started, folder, instant rename)."""
+    if item.is_dir or not item.started:
+        return None
+    end = item.finished or (now if now is not None else time.monotonic())
+    took = end - item.started
+    amount = item.size if item.finished else item.done
+    if took < 0.005 or amount <= 0:   # e.g. a move that was just a rename
+        return None
+    return amount / took
+

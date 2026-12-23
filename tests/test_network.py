@@ -270,3 +270,84 @@ def test_classify_explorer_folder(tmp_path, monkeypatch):
     # Gone for real: hand the paste back to Windows, which shows its own message.
     monkeypatch.setattr(netpath, "reachable", lambda p, timeout=3.0: False)
     assert i.classify_folder("Movies", r"\\SRV\Media\Movies")[1] == i.NOT_A_FOLDER
+
+
+# ------------------------------------------------- fast engine refuses -> plain copy
+def test_fast_engine_refusal_falls_back_to_plain_copy(tmp_path, monkeypatch):
+    src = write(str(tmp_path / "s" / "old.doc"), b"doc" * 1000)
+    monkeypatch.setattr(netpath, "native_available", lambda: True)
+
+    def refuse(*a, **k):
+        raise PermissionError(13, "Access is denied")
+
+    monkeypatch.setattr(netpath, "native_copy", refuse)
+    lines = []
+    e = CopyEngine(Settings(verify=False))  # with verify on, SwiftCopy's own copy is used anyway
+    e.log = lines.append
+    e.add_job([src], str(tmp_path / "d"))
+    assert e.wait(30)
+    assert e.items[0].status == Status.DONE, e.items[0].error
+    assert (tmp_path / "d" / "old.doc").read_bytes() == b"doc" * 1000
+    assert any("trying the plain copy" in ln for ln in lines)
+
+
+def test_errors_are_logged_with_code(tmp_path, monkeypatch):
+    src = write(str(tmp_path / "s" / "f.txt"))
+    real_open = builtins.open
+
+    def opener(path, mode="r", *a, **k):
+        if str(path).endswith(".swcpart"):
+            raise PermissionError(13, "Access is denied", str(path))
+        return real_open(path, mode, *a, **k)
+
+    monkeypatch.setattr(builtins, "open", opener)
+    lines = []
+    e = CopyEngine(Settings(fast_engine=False, on_error=ErrorAction.SKIP))
+    e.log = lines.append
+    e.add_job([src], str(tmp_path / "d"))
+    assert e.wait(30)
+    monkeypatch.setattr(builtins, "open", real_open)
+    assert any("Access is denied" in ln and "f.txt" in ln for ln in lines)
+
+
+# ------------------------------------------------------------------ verification
+def test_verify_is_on_by_default_and_reads_copy_from_disk(tmp_path, monkeypatch):
+    assert Settings().verify
+    src = write(str(tmp_path / "s" / "a.bin"), os.urandom(3 * 1024 * 1024))
+    reads = []
+    real = netpath.UnbufferedReader
+
+    class Spy(real):
+        def __init__(self, path):
+            reads.append(path)
+            super().__init__(path)
+
+    monkeypatch.setattr(netpath, "UnbufferedReader", Spy)
+    e = CopyEngine()
+    e.add_job([src], str(tmp_path / "d"))
+    assert e.wait(30)
+    assert e.items[0].status == Status.DONE
+    assert len(reads) == 1 and reads[0].endswith(".swcpart")  # only the copy is read back
+
+
+def test_verify_catches_a_bad_copy(tmp_path, monkeypatch):
+    src = write(str(tmp_path / "s" / "a.bin"), os.urandom(500_000))
+    monkeypatch.setattr(CopyEngine, "_hash_from_disk", lambda self, p: b"not the same")
+    e = CopyEngine(Settings(on_error=ErrorAction.SKIP))
+    e.add_job([src], str(tmp_path / "d"))
+    assert e.wait(30)
+    assert e.items[0].status == Status.ERROR
+    assert "Verification failed" in e.items[0].error
+    assert not (tmp_path / "d" / "a.bin").exists()
+    assert not list((tmp_path / "d").glob("*.swcpart"))
+
+
+def test_move_on_same_drive_is_still_a_rename_with_verify(tmp_path, monkeypatch):
+    src = write(str(tmp_path / "s" / "big.bin"), os.urandom(2_000_000))
+    called = []
+    monkeypatch.setattr(CopyEngine, "_hash_from_disk", lambda self, p: called.append(p) or b"")
+    e = CopyEngine()
+    e.add_job([src], str(tmp_path / "d"), move=True)
+    assert e.wait(30)
+    assert e.items[0].status == Status.DONE
+    assert not called and not os.path.exists(src)

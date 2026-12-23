@@ -1,6 +1,7 @@
 """Main window for SwiftCopy."""
 from __future__ import annotations
 
+import math
 import os
 import random
 import struct
@@ -10,7 +11,8 @@ from PySide6.QtCore import (
     QAbstractTableModel, QModelIndex, QPointF, QRectF, QSettings, QSize, Qt, QTimer, Signal,
 )
 from PySide6.QtGui import (
-    QAction, QColor, QFont, QIcon, QKeySequence, QLinearGradient, QPainter, QPainterPath, QPen,
+    QAction, QColor, QConicalGradient, QFont, QIcon, QKeySequence, QLinearGradient, QPainter,
+    QPainterPath, QPen, QRadialGradient,
 )
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame,
@@ -23,11 +25,16 @@ from PySide6.QtWidgets import (
 from . import APP_NAME, __version__, integration, shell, theme
 from .helperproc import HelperProcess
 from .log import log, log_path, log_path_for_explorer
-from .dialogs import CollisionDialog, ErrorDialog
-from .widgets import IconButton, MiniWindow, ProgressRing, SpeedGraph, Tile, make_icon
+from .dialogs import CollisionDialog, ErrorDialog, ViewChoiceDialog
+from .widgets import CopyWindow, IconButton, MiniWindow, ProgressRing, SpeedGraph, Tile, make_icon
 from .engine import (
     Collision, CopyEngine, ErrorAction, FINAL_STATES, Settings, Status, format_eta, format_size,
+    item_speed,
 )
+
+
+# "When a copy starts, show" (Settings) - stored as these numbers
+VIEW_CORNER, VIEW_FULL, VIEW_TRAY, VIEW_ASK = 0, 1, 2, 3
 
 
 def clipboard_files() -> tuple[list[str], bool]:
@@ -189,16 +196,25 @@ class HeroPanel(QFrame):
         self._rain.timeout.connect(self._step_rain)
         self.busy = False
 
+    ANIMATED = {"rain": 70, "radar": 40, "waves": 60}
+
     def theme_changed(self):
         self._drops = []
-        if theme.current["decor"] == "rain":
-            self._rain.start(70)
+        self._phase = 0.0
+        ms = self.ANIMATED.get(theme.current["decor"])
+        if ms:
+            self._rain.start(ms)
         else:
             self._rain.stop()
         self.update()
 
     def _step_rain(self):
         if not self.isVisible():
+            return
+        if theme.current["decor"] != "rain":
+            # radar sweep / waves: just move on (faster while copying)
+            self._phase = getattr(self, "_phase", 0.0) + (2.2 if self.busy else 0.7)
+            self.update()
             return
         col_w = 14
         cols = max(1, self.width() // col_w)
@@ -249,6 +265,16 @@ class HeroPanel(QFrame):
             m.setAlpha(60)
             p.setPen(QPen(m, 1.2))
             p.drawLine(QPointF(r.left(), horizon), QPointF(r.right(), horizon))
+        elif decor == "glass":
+            self._paint_glass(p, r)
+        elif decor == "camo":
+            self._paint_camo(p, r)
+        elif decor == "radar":
+            self._paint_radar(p, r)
+        elif decor == "waves":
+            self._paint_waves(p, r)
+        elif decor == "crt":
+            self._paint_crt(p, r)
         elif decor == "rain":
             f = QFont("Consolas")
             f.setPixelSize(13)
@@ -268,6 +294,141 @@ class HeroPanel(QFrame):
                     p.setPen(col)
                     p.drawText(QPointF(x, cy), ch)
         p.end()
+
+
+    # ---- decorations for the newer themes (all faint: they sit behind the text)
+    @staticmethod
+    def _paint_glass(p, r):
+        for fx, fy, rad, col in ((0.12, 0.15, 0.55, "#8FD3FF"), (0.78, 0.05, 0.45, "#B58CFF"),
+                                 (0.55, 1.05, 0.6, "#FFB4D9")):
+            c = QColor(col)
+            g = QRadialGradient(QPointF(r.left() + r.width() * fx, r.top() + r.height() * fy),
+                                r.height() * rad + 40)
+            c.setAlpha(70)
+            g.setColorAt(0, c)
+            c.setAlpha(0)
+            g.setColorAt(1, c)
+            p.fillRect(r, g)
+        sheen = QLinearGradient(r.topLeft(), QPointF(r.left() + r.width() * 0.6, r.bottom()))
+        sheen.setColorAt(0, QColor(255, 255, 255, 40))
+        sheen.setColorAt(0.35, QColor(255, 255, 255, 8))
+        sheen.setColorAt(0.36, QColor(255, 255, 255, 0))
+        p.fillRect(r, sheen)
+
+    @staticmethod
+    def _paint_camo(p, r):
+        rnd = random.Random(7)  # same pattern every time
+        shades = [QColor(98, 112, 58, 38), QColor(64, 74, 38, 46), QColor(140, 128, 86, 26)]
+        p.setPen(Qt.NoPen)
+        for _ in range(26):
+            p.setBrush(rnd.choice(shades))
+            cx, cy = r.left() + rnd.random() * r.width(), r.top() + rnd.random() * r.height()
+            path = QPainterPath()
+            n = 7
+            pts = []
+            for k in range(n):
+                a = k / n * 2 * math.pi
+                rad = rnd.uniform(18, 54)
+                pts.append(QPointF(cx + math.cos(a) * rad * 1.5, cy + math.sin(a) * rad))
+            path.moveTo(pts[0])
+            for k in range(n):
+                a, b = pts[k], pts[(k + 1) % n]
+                path.quadTo(a, QPointF((a.x() + b.x()) / 2, (a.y() + b.y()) / 2))
+            p.drawPath(path)
+        # corner brackets, like a targeting display
+        c = QColor(theme.current["copy"])
+        c.setAlpha(90)
+        p.setPen(QPen(c, 2))
+        L = 16
+        for x, y, dx, dy in ((r.left() + 8, r.top() + 8, 1, 1), (r.right() - 8, r.top() + 8, -1, 1),
+                             (r.left() + 8, r.bottom() - 8, 1, -1), (r.right() - 8, r.bottom() - 8, -1, -1)):
+            p.drawLine(QPointF(x, y), QPointF(x + L * dx, y))
+            p.drawLine(QPointF(x, y), QPointF(x, y + L * dy))
+
+    def _paint_radar(self, p, r):
+        t = theme.current
+        red = QColor(t["copy"])
+        rad = min(r.height() * 0.46, 120)
+        cx, cy = r.left() + r.width() * 0.56, r.center().y()
+        ring = QColor(red)
+        ring.setAlpha(34)
+        p.setPen(QPen(ring, 1))
+        p.setBrush(Qt.NoBrush)
+        for k in (1, 2, 3):
+            p.drawEllipse(QPointF(cx, cy), rad * k / 3, rad * k / 3)
+        p.drawLine(QPointF(cx - rad, cy), QPointF(cx + rad, cy))
+        p.drawLine(QPointF(cx, cy - rad), QPointF(cx, cy + rad))
+        angle = (getattr(self, "_phase", 0.0) * 3) % 360
+        sweep = QConicalGradient(QPointF(cx, cy), angle)
+        c = QColor(red)
+        c.setAlpha(70)
+        sweep.setColorAt(0, c)
+        c.setAlpha(0)
+        sweep.setColorAt(0.18, c)
+        sweep.setColorAt(1, c)
+        p.setPen(Qt.NoPen)
+        p.setBrush(sweep)
+        p.drawEllipse(QPointF(cx, cy), rad, rad)
+        rnd = random.Random(3)
+        for _ in range(4):  # a few "contacts"
+            a, d = rnd.uniform(0, 2 * math.pi), rnd.uniform(0.25, 0.9) * rad
+            blip = QColor(red)
+            behind = (math.degrees(a) - angle) % 360
+            blip.setAlpha(int(max(0, 160 - behind * 0.6)))
+            p.setBrush(blip)
+            p.drawEllipse(QPointF(cx + math.cos(a) * d, cy - math.sin(a) * d), 2.5, 2.5)
+        # rubber stamp
+        p.save()
+        p.translate(r.right() - 150, r.bottom() - 26)
+        p.rotate(-8)
+        stamp = QColor(red)
+        stamp.setAlpha(60)
+        p.setPen(QPen(stamp, 2))
+        p.setBrush(Qt.NoBrush)
+        p.drawRect(QRectF(-4, -18, 128, 24))
+        f = QFont("Courier New")
+        f.setPixelSize(15)
+        f.setBold(True)
+        f.setLetterSpacing(QFont.AbsoluteSpacing, 2)
+        p.setFont(f)
+        p.drawText(QRectF(-4, -18, 128, 24), Qt.AlignCenter, "CLASSIFIED")
+        p.restore()
+
+    def _paint_waves(self, p, r):
+        ph = getattr(self, "_phase", 0.0) * 0.04
+        base = QColor(theme.current["copy"])
+        p.setPen(Qt.NoPen)
+        for k, (amp, wl, alpha, lift) in enumerate(((10, 240, 30, 0.62), (8, 180, 24, 0.74),
+                                                    (6, 130, 30, 0.86))):
+            path = QPainterPath(QPointF(r.left(), r.bottom()))
+            y0 = r.top() + r.height() * lift
+            x = r.left()
+            while x <= r.right() + 8:
+                y = y0 + math.sin(x / wl * 2 * math.pi + ph * (1 + k * 0.6)) * amp
+                path.lineTo(x, y)
+                x += 8
+            path.lineTo(r.right(), r.bottom())
+            path.closeSubpath()
+            c = QColor(base)
+            c.setAlpha(alpha)
+            p.setBrush(c)
+            p.drawPath(path)
+
+    @staticmethod
+    def _paint_crt(p, r):
+        c = QColor(theme.current["copy"])
+        c.setAlpha(14)
+        p.setPen(QPen(c, 1))
+        y = r.top()
+        while y < r.bottom():
+            p.drawLine(QPointF(r.left(), y), QPointF(r.right(), y))
+            y += 3
+        glow = QRadialGradient(r.center(), max(r.width(), r.height()) * 0.7)
+        g = QColor(theme.current["copy"])
+        g.setAlpha(26)
+        glow.setColorAt(0, g)
+        glow.setColorAt(1, QColor(0, 0, 0, 90))
+        p.fillRect(r, glow)
 
 
 class NavButton(QPushButton):
@@ -372,8 +533,27 @@ class ThemeCard(QPushButton):
 
 
 # ----------------------------------------------------------------- queue model
+def speed_text(it) -> str:
+    """Speed for one file in the queue: live while copying, its average once done."""
+    if it.is_dir or it.status in (Status.PENDING, Status.CANCELLED, Status.SKIPPED):
+        return ""
+    sp = item_speed(it)
+    if sp is None:
+        return "instant" if it.status == Status.DONE and it.started else ""
+    return f"{format_size(sp)}/s"
+
+
+def clock(ts) -> str:
+    """'1:04:09 AM' for a time.time() value."""
+    import time as _t
+    if not ts:
+        return "–"
+    lt = _t.localtime(ts)
+    return f"{(lt.tm_hour % 12) or 12}:{lt.tm_min:02d}:{lt.tm_sec:02d} {'AM' if lt.tm_hour < 12 else 'PM'}"
+
+
 class QueueModel(QAbstractTableModel):
-    HEADERS = ["Status", "Name", "Size", "Progress", "From", "To"]
+    HEADERS = ["Status", "Name", "Size", "Progress", "Speed", "From", "To"]
 
     def __init__(self, engine: CopyEngine):
         super().__init__()
@@ -432,15 +612,19 @@ class QueueModel(QAbstractTableModel):
             if col == 2:
                 return "" if it.is_dir else format_size(it.size)
             if col == 4:
-                return os.path.dirname(it.src)
+                return speed_text(it)
             if col == 5:
+                return os.path.dirname(it.src)
+            if col == 6:
                 return os.path.dirname(it.final_dst or it.dst)
         if role == Qt.UserRole:
             return it
         if role == Qt.ToolTipRole:
             tip = f"{it.src}\n→ {it.final_dst or it.dst}"
+            if it.started and it.finished:
+                tip += f"\n\nTook {format_eta(it.finished - it.started) if it.finished - it.started >= 1 else 'under a second'}"
             return tip + (f"\n\n{it.error}" if it.error else "")
-        if role == Qt.TextAlignmentRole and col == 2:
+        if role == Qt.TextAlignmentRole and col in (2, 4):
             return int(Qt.AlignRight | Qt.AlignVCenter)
         return None
 
@@ -498,6 +682,11 @@ class QueueDelegate(QStyledItemDelegate):
             text = "" if it.is_dir else format_size(it.size)
             align = Qt.AlignVCenter | Qt.AlignRight
         elif col == 4:
+            text = speed_text(it)
+            align = Qt.AlignVCenter | Qt.AlignRight
+            if it.status != Status.COPYING and not selected:
+                text_color = QColor(t["muted"])
+        elif col == 5:
             text, elide = os.path.dirname(it.src), Qt.ElideMiddle
         else:
             text, elide = os.path.dirname(it.final_dst or it.dst), Qt.ElideMiddle
@@ -561,7 +750,9 @@ class MainWindow(QMainWindow):
         sys.setswitchinterval(0.001)
         self.store = QSettings(APP_NAME, APP_NAME)
         self.engine = CopyEngine(self._load_settings())
+        self.engine.log = log  # problems and fallbacks go to SwiftCopy.log
         self._showing_prompt = False
+        self._view_dialog = None
         self._was_running = False
         self._error_rows = 0
         self._quitting = False
@@ -572,6 +763,14 @@ class MainWindow(QMainWindow):
         self.mini.open_main.connect(self._open_from_mini)
         self.mini.pause_clicked.connect(self.toggle_pause)
         self.mini.cancel_clicked.connect(self.cancel_all)
+        # The copy window a paste / drop opens (SuperCopier-style details).
+        self.copy_win = CopyWindow(icon)
+        self.copy_win.minimized.connect(self._copy_win_minimized)
+        self.copy_win.open_main.connect(self._open_from_copy_win)
+        self.copy_win.pause_clicked.connect(self.toggle_pause)
+        self.copy_win.skip_clicked.connect(self.engine.skip_current)
+        self.copy_win.cancel_clicked.connect(self.cancel_all)
+        self.copy_win.problems_clicked.connect(self._problems_from_copy_win)
 
         self.tray = QSystemTrayIcon(icon, self) if QSystemTrayIcon.isSystemTrayAvailable() else None
         if self.tray:
@@ -589,6 +788,8 @@ class MainWindow(QMainWindow):
         # small helper process (see hookhelper.py) so Windows never drops it for being slow;
         # the helper sends each paste here over the app's local pipe.
         self.paste_hook = HelperProcess(integration.pipe_name())
+        self.paste_hook.options = {"drag": _truthy(self.store.value("take_drag", True)),
+                                   "menus": _truthy(self.store.value("take_menus", True))}
         if integration.IS_WIN and _truthy(self.store.value("intercept_paste", True)):
             self.paste_hook.install()
         self.helper_timer = QTimer(self)
@@ -809,6 +1010,20 @@ class MainWindow(QMainWindow):
             stats_box.addWidget(tile, 1)
         lay.addWidget(self.stats_widget)
 
+        # When: started, ends (estimate) / finished, and how long it has been going.
+        self.times_widget = QWidget()
+        self.times_widget.setStyleSheet("background: transparent;")
+        times_box = QHBoxLayout(self.times_widget)
+        times_box.setContentsMargins(0, 0, 0, 0)
+        times_box.setSpacing(10)
+        self.time_tiles = {}
+        for key, name in (("start", "Started"), ("end", "Ends (estimate)"), ("elapsed", "Elapsed")):
+            tile = Tile(name)
+            self.time_tiles[key] = tile
+            times_box.addWidget(tile, 1)
+        times_box.addStretch(2)
+        lay.addWidget(self.times_widget)
+
         self.total_bar = QProgressBar()  # thin overall bar under the tiles
         self.total_bar.setObjectName("totalBar")
         self.total_bar.setRange(0, 1000)
@@ -907,11 +1122,11 @@ class MainWindow(QMainWindow):
         hh = self.table.horizontalHeader()
         hh.setHighlightSections(False)
         hh.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        for col, width in enumerate([118, 230, 84, 120, 200]):
+        for col, width in enumerate([118, 230, 84, 120, 96, 200]):
             self.table.setColumnWidth(col, width)
         hh.setStretchLastSection(True)
-        hh.setSectionResizeMode(4, QHeaderView.Stretch)
         hh.setSectionResizeMode(5, QHeaderView.Stretch)
+        hh.setSectionResizeMode(6, QHeaderView.Stretch)
         self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self.queue_menu)
@@ -1035,21 +1250,27 @@ class MainWindow(QMainWindow):
         self.set_netwait.setCurrentIndex(idx if idx >= 0 else 2)
         self.set_paste_view = QComboBox()
         self.set_paste_view.addItems(["Small progress window (corner of the screen)",
-                                      "The full SwiftCopy window", "Nothing - just the tray icon"])
-        self.set_paste_view.setCurrentIndex(int(self.store.value("paste_view", 0)))
+                                      "The full SwiftCopy window", "Nothing - just the tray icon",
+                                      "Ask me each time"])
+        if not _truthy(self.store.value("view_choice_v2", False)):
+            # 1.8: asking is the new default, once, for everyone
+            self.store.setValue("paste_view", VIEW_ASK)
+            self.store.setValue("view_choice_v2", True)
+        self.set_paste_view.setCurrentIndex(int(self.store.value("paste_view", VIEW_ASK)))
         rows = [("When a file already exists", self.set_collision),
                 ("When a file can't be copied", self.set_error),
                 ("Retries", self.set_retries), ("Copy buffer", self.set_buffer),
                 ("Speed limit", self.set_speed),
                 ("If a shared folder drops", self.set_netwait),
                 ("When everything is done", self.set_finish),
-                ("Ctrl+V in Explorer shows", self.set_paste_view)]
+                ("When I minimize a copy, show", self.set_paste_view)]
         for r, (text, wdg) in enumerate(rows):
             form.addWidget(label(text), r, 0)
             form.addWidget(wdg, r, 1)
         form.setColumnStretch(2, 1)
         gl.addLayout(form)
-        self.set_verify = QCheckBox("Check every copy against the original (slower, catches bad copies)")
+        self.set_verify = QCheckBox("Check every copy against the original, read back from the disk "
+                                    "(recommended - catches bad copies)")
         self.set_verify.setChecked(s.verify)
         self.set_times = QCheckBox("Keep the original modified dates")
         self.set_times.setChecked(s.keep_timestamps)
@@ -1076,6 +1297,12 @@ class MainWindow(QMainWindow):
         win = integration.IS_WIN
         self.int_paste = QCheckBox("Use SwiftCopy when I press Ctrl+V in File Explorer or on the desktop")
         self.int_paste.setChecked(win and self.paste_hook.active)
+        self.int_drag = QCheckBox("Use SwiftCopy when I drag files between folders (right-drag shows "
+                                  "SwiftCopy's menu)")
+        self.int_drag.setChecked(win and self.paste_hook.options["drag"])
+        self.int_menus = QCheckBox("Use SwiftCopy for Windows' own Paste (right-click menu and the "
+                                   "Paste button)")
+        self.int_menus.setChecked(win and self.paste_hook.options["menus"])
         self.int_menu = QCheckBox("Show “Paste with SwiftCopy” when I right-click a folder")
         self.int_menu.setChecked(integration.context_menu_enabled())
         self.int_sendto = QCheckBox("Show SwiftCopy in the right-click “Send to” menu")
@@ -1084,7 +1311,8 @@ class MainWindow(QMainWindow):
         self.int_startup.setChecked(integration.autostart_enabled())
         self.int_tray = QCheckBox("Keep SwiftCopy running in the tray when I close the window")
         self.int_tray.setChecked(_truthy(self.store.value("keep_in_tray", True)))
-        for cb in (self.int_paste, self.int_menu, self.int_sendto, self.int_startup, self.int_tray):
+        for cb in (self.int_paste, self.int_drag, self.int_menus, self.int_menu, self.int_sendto,
+                   self.int_startup, self.int_tray):
             cb.setEnabled(win if cb is not self.int_tray else self.tray is not None)
             gl.addWidget(cb)
         if self.packaged:
@@ -1099,15 +1327,15 @@ class MainWindow(QMainWindow):
             row.addWidget(startup_btn)
             gl.addLayout(row)
         self.int_paste.toggled.connect(self._toggle_paste_hook)
+        self.int_drag.toggled.connect(lambda on: self._set_takeover("drag", on))
+        self.int_menus.toggled.connect(lambda on: self._set_takeover("menus", on))
         self.int_menu.toggled.connect(lambda on: self._apply_integration(integration.set_context_menu, on))
         self.int_sendto.toggled.connect(self._toggle_sendto)
         self.int_startup.toggled.connect(lambda on: self._apply_integration(integration.set_autostart, on))
         self.int_tray.toggled.connect(lambda on: self.store.setValue("keep_in_tray", on))
-        tail = ("drop files on SwiftCopy's window or use its Paste button for those." if self.packaged
-                else "use right-click → Paste with SwiftCopy for those.")
-        gl.addWidget(label("SwiftCopy takes over Ctrl+V only. Dragging files with the mouse, and "
-                           "Paste from Explorer's own right-click menu or toolbar, still use Windows' "
-                           "copy — " + tail, "muted", wrap=True))
+        gl.addWidget(label("When SwiftCopy isn't sure where a drop or paste should go (a zip, This "
+                           "PC, a phone, another program...) it hands it to Windows' own copier. "
+                           "Dragging from the desktop also stays with Windows.", "muted", wrap=True))
         lay.addWidget(g)
 
         g, gl = group("Troubleshooting")
@@ -1154,6 +1382,8 @@ class MainWindow(QMainWindow):
         self.ring.update()
         self.graph.update()
         self.mini.theme_changed()
+        self.copy_win.theme_changed()
+        theme.dark_title_bar(self.copy_win, theme.current["dark"])
         theme.dark_title_bar(self, theme.current["dark"])
         self.table.viewport().update()
         self.sources.viewport().update()
@@ -1185,7 +1415,7 @@ class MainWindow(QMainWindow):
             retries=get("retries", d.retries, int),
             buffer_kb=get("buffer_kb", d.buffer_kb, int),
             speed_limit_kbps=get("speed_limit_kbps", d.speed_limit_kbps, int),
-            verify=_truthy(st.value("verify", d.verify)),
+            verify=_truthy(st.value("verify", d.verify)) or not _truthy(st.value("verify_v2", False)),
             keep_timestamps=_truthy(st.value("keep_timestamps", d.keep_timestamps)),
             network_wait_s=get("network_wait_s", d.network_wait_s, int),
             parallel_small=_truthy(st.value("parallel_small", d.parallel_small)),
@@ -1211,6 +1441,7 @@ class MainWindow(QMainWindow):
         st.setValue("buffer_kb", s.buffer_kb)
         st.setValue("speed_limit_kbps", s.speed_limit_kbps)
         st.setValue("verify", s.verify)
+        st.setValue("verify_v2", True)  # 1.8: verify became the default once for everyone
         st.setValue("keep_timestamps", s.keep_timestamps)
         st.setValue("network_wait_s", s.network_wait_s)
         st.setValue("parallel_small", s.parallel_small)
@@ -1241,6 +1472,16 @@ class MainWindow(QMainWindow):
                 self.int_tray.setChecked(True)  # the takeover needs SwiftCopy to stay running
         else:
             self.paste_hook.uninstall()
+
+    def _set_takeover(self, key: str, on: bool) -> None:
+        """Drag & drop / Paste-menu takeover live in the helper: restart it with the change."""
+        self.store.setValue({"drag": "take_drag", "menus": "take_menus"}[key], on)
+        self.paste_hook.options[key] = on
+        if self.paste_hook.enabled:
+            self.paste_hook.uninstall()
+            self.paste_hook.install()
+        if on and not self.int_paste.isChecked():
+            self.int_paste.setChecked(True)  # the takeover runs in the same helper as Ctrl+V
 
     def open_log(self):
         if not os.path.exists(log_path()):
@@ -1316,20 +1557,92 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("SwiftCopy couldn't tell which folder Explorer is showing. "
                                          "Choose where to copy, then press Copy or Move.", 12000)
             return
+        was_running = self.engine.is_running
         self.engine.add_job(paths, dest, move=move)
         self.go(1)
-        view = int(self.store.value("paste_view", 0))
         if self.isVisible() and not self.isMinimized() and self.isActiveWindow():
             return  # already looking at SwiftCopy - the queue shows it
-        if view == 1:
+        if was_running and (self.mini.isVisible() or self.copy_win.isVisible()
+                            or self._view_dialog is not None):
+            return  # joins the copy you're already watching
+        self.present_copy(len(paths), dest, move)
+
+    def present_copy(self, count: int, dest: str, move: bool) -> None:
+        """A copy just started (paste, drop...): open the copy window with all the details."""
+        self.mini.hide()
+        self._last_copy = (count, dest, move)
+        self.copy_win.show_for_copy()
+        theme.dark_title_bar(self.copy_win, theme.current["dark"])
+        QTimer.singleShot(0, self.tick)
+
+    def _copy_win_minimized(self) -> None:
+        """The copy window was minimized: keep watching the way the user likes (or ask)."""
+        if not self.engine.is_running:
+            return
+        count, dest, move = getattr(self, "_last_copy", (0, "", False))
+        count = count or self.engine.snapshot()["files_total"]
+        view = int(self.store.value("paste_view", VIEW_ASK))
+        if view == VIEW_ASK:
+            if self._view_dialog is not None:
+                return
+            into = os.path.basename(os.path.normpath(dest)) or dest or "the destination"
+            dlg = ViewChoiceDialog(count, into, move, None)
+            theme.dark_title_bar(dlg, theme.current["dark"])
+            dlg.setWindowIcon(self.windowIcon())
+            dlg.chosen.connect(self._view_chosen)
+            dlg.finished.connect(lambda _=0: setattr(self, "_view_dialog", None))
+            self._view_dialog = dlg
+            scr = QApplication.primaryScreen()
+            dlg.adjustSize()
+            if scr is not None:
+                g = scr.availableGeometry()
+                dlg.move(g.center().x() - dlg.width() // 2, g.center().y() - dlg.height() // 2)
+            dlg.show()
+            dlg.raise_()
+            dlg.activateWindow()
+            return
+        self._show_view({VIEW_FULL: "full", VIEW_TRAY: "tray"}.get(view, "corner"))
+
+    def _view_chosen(self, choice: str, remember: bool) -> None:
+        if remember:
+            idx = {"corner": VIEW_CORNER, "full": VIEW_FULL, "tray": VIEW_TRAY}[choice]
+            self.store.setValue("paste_view", idx)
+            self.set_paste_view.blockSignals(True)
+            self.set_paste_view.setCurrentIndex(idx)
+            self.set_paste_view.blockSignals(False)
+        self._show_view(choice)
+
+    def _show_view(self, choice: str) -> None:
+        self.copy_win.hide()
+        if choice == "full":
+            self.mini.hide()
+            self.go(1)
             self.bring_to_front()
-        elif view == 0:
+        elif choice == "tray" and self.tray is not None:
+            self.mini.hide()
+            if self.isVisible() and not self.isActiveWindow():
+                self.hide()
+            self.tray.showMessage(APP_NAME, "Copying in the background. Click the tray icon to "
+                                  "see how it's going.", QSystemTrayIcon.Information, 4000)
+        else:  # corner (also the fallback when there's no tray)
+            if self.isVisible() and not self.isActiveWindow():
+                self.hide()
             self.mini.show_for_paste()
-            QTimer.singleShot(0, self.tick)
+        QTimer.singleShot(0, self.tick)
 
     def _open_from_mini(self):
         self.mini.hide()
         self.go(1)
+        self.bring_to_front()
+
+    def _open_from_copy_win(self):
+        self.copy_win.hide()
+        self.go(1)
+        self.bring_to_front()
+
+    def _problems_from_copy_win(self):
+        self.copy_win.hide()
+        self.go(2)
         self.bring_to_front()
 
     def set_sources(self, paths, dest=None, move=False, autostart=False):
@@ -1338,7 +1651,14 @@ class MainWindow(QMainWindow):
         if dest:
             self.dest.setCurrentText(dest)
         if autostart and dest and self.sources.count():
+            was_running = self.engine.is_running
+            n = self.sources.count()
             self.start(move=move)
+            if self.engine.is_running and not (self.isVisible() and self.isActiveWindow()):
+                if not (was_running and (self.mini.isVisible() or self.copy_win.isVisible()
+                                     or self._view_dialog is not None)):
+                    self.present_copy(n, dest, move)
+                return
         self.bring_to_front()
 
     def _update_buttons(self, *_):
@@ -1470,6 +1790,8 @@ class MainWindow(QMainWindow):
             self.graph.clear()  # a fresh run gets a fresh speed graph
         if self.mini.isVisible():
             self.mini.update_from(snap, running, self.engine.is_paused, self.engine.last_summary or {})
+        if self.copy_win.isVisible():
+            self.copy_win.update_from(snap, running, self.engine.is_paused, self.engine.last_summary or {})
         if not self.isVisible() or self.isMinimized():
             # Hidden in the tray: skip all drawing work, just keep the essentials going.
             if self.tray:
@@ -1528,6 +1850,7 @@ class MainWindow(QMainWindow):
             self.stats["eta"].setText(format_eta(snap["eta"]))
             self.stats["size"].setText(f"{format_size(done)} / {format_size(total)}")
             self.stats["files"].setText(f"{snap['files_done']:,} / {snap['files_total']:,}")
+            self._set_times(snap)
             self.stats_widget.show()
             self.total_bar.show()
             self.total_bar.setValue(int(frac * 1000))
@@ -1558,6 +1881,7 @@ class MainWindow(QMainWindow):
                 self.stats["eta"].setText("–")
                 self.stats["size"].setText(format_size(done))
                 self.stats["files"].setText(f"{snap['files_done']:,} / {snap['files_total']:,}")
+                self._set_times(snap)
                 secs = summary.get("seconds") or 0
                 took = f" in {format_eta(secs)}" if secs >= 1 else ""
                 if summary.get("cancelled"):
@@ -1583,6 +1907,7 @@ class MainWindow(QMainWindow):
             else:
                 self.total_bar.hide()
                 self.stats_widget.hide()
+                self.times_widget.hide()
                 self.graph.hide()
                 self.quick.setVisible(self.stack.currentIndex() != 0)
                 self.kicker.setText("READY")
@@ -1632,6 +1957,25 @@ class MainWindow(QMainWindow):
             self._finished()
         self._was_running = running
 
+    def _set_times(self, snap: dict) -> None:
+        import time as _t
+        start, end = snap.get("started_at"), snap.get("ended_at")
+        if not start:
+            self.times_widget.hide()
+            return
+        self.times_widget.show()
+        self.time_tiles["start"].setText(clock(start))
+        if end:
+            self.time_tiles["end"].set_caption("Finished")
+            self.time_tiles["end"].setText(clock(end))
+        else:
+            self.time_tiles["end"].set_caption("Ends (estimate)")
+            eta = snap.get("eta")
+            self.time_tiles["end"].setText(clock(_t.time() + eta) if eta else "–")
+        took = (end or _t.time()) - start
+        self.time_tiles["elapsed"].set_caption("Took" if end else "Elapsed")
+        self.time_tiles["elapsed"].setText(format_eta(took) if took >= 1 else "under a second")
+
     def _fill_errors(self):
         errs = self.engine.errors
         n = len(errs)
@@ -1662,6 +2006,17 @@ class MainWindow(QMainWindow):
             QApplication.alert(self)
             dlg = CollisionDialog(p, self) if p.kind == "collision" else ErrorDialog(p, self)
             theme.dark_title_bar(dlg, theme.current["dark"])
+            # Keep the question on top: it used to end up behind other windows (or on
+            # another monitor) and the copy looked stuck on "Waiting for you".
+            dlg.setWindowFlag(Qt.WindowStaysOnTopHint, True)
+            scr = (self.screen() if self.isVisible() else None) or QApplication.primaryScreen()
+            dlg.adjustSize()
+            if scr is not None:
+                g = scr.availableGeometry()
+                dlg.move(g.center().x() - dlg.width() // 2, g.center().y() - dlg.height() // 2)
+            dlg.show()
+            dlg.raise_()
+            dlg.activateWindow()
             dlg.exec()
             if self.engine.prompt is p:
                 self.engine.answer_prompt(*dlg.result_tuple())
@@ -1729,6 +2084,8 @@ class MainWindow(QMainWindow):
             self.engine.wait(5)
         self.paste_hook.uninstall()
         self.mini.hide()
+        self.copy_win._running = False
+        self.copy_win.hide()
         if self.tray:
             self.tray.hide()
         e.accept()

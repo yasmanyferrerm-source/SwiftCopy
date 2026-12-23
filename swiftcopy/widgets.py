@@ -15,7 +15,8 @@ from PySide6.QtGui import (
     QColor, QFont, QGuiApplication, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap,
 )
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QProgressBar, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
+    QFrame, QGridLayout, QHBoxLayout, QLabel, QProgressBar, QPushButton, QSizePolicy, QVBoxLayout,
+    QWidget,
 )
 
 from . import theme
@@ -116,6 +117,23 @@ def draw_icon(p: QPainter, name: str, r: QRectF, color: QColor, width: float = 1
     elif name == "close":
         p.drawLine(P(7, 7), P(17, 17))
         p.drawLine(P(17, 7), P(7, 17))
+    elif name == "corner":  # a screen with a small card in the bottom-right corner
+        p.drawRoundedRect(QRectF(2.5, 4, 19, 14), 2, 2)
+        p.drawLine(P(9, 21), P(15, 21))
+        p.setBrush(color)
+        p.drawRoundedRect(QRectF(12.5, 11.5, 7, 4.5), 1, 1)
+        p.setBrush(Qt.NoBrush)
+    elif name == "tray":  # the taskbar with an icon in the notification area
+        p.drawRoundedRect(QRectF(2.5, 14, 19, 6), 1.5, 1.5)
+        p.setBrush(color)
+        p.drawEllipse(P(17.5, 17), 1.3, 1.3)
+        p.setBrush(Qt.NoBrush)
+        p.drawLine(P(17.5, 4), P(17.5, 10.5))
+        p.drawPolyline([P(14.5, 7.5), P(17.5, 10.5), P(20.5, 7.5)])
+    elif name == "window":  # a full app window
+        p.drawRoundedRect(QRectF(2.5, 3.5, 19, 17), 2, 2)
+        p.drawLine(P(2.5, 8), P(21.5, 8))
+        p.drawLine(P(8, 8), P(8, 20.5))
     elif name == "bolt":
         path = QPainterPath(P(13, 2.5))
         path.lineTo(5.5, 13.5)
@@ -359,6 +377,7 @@ class Tile(QFrame):
         lay.setSpacing(1)
         cap = QLabel(caption.upper())
         cap.setObjectName("tileCap")
+        self.cap = cap
         self.value = QLabel("–")
         self.value.setObjectName("tileValue")
         lay.addWidget(cap)
@@ -367,6 +386,10 @@ class Tile(QFrame):
     def setText(self, text: str):  # noqa: N802
         if self.value.text() != text:
             self.value.setText(text)
+
+    def set_caption(self, caption: str) -> None:
+        if self.cap.text() != caption.upper():
+            self.cap.setText(caption.upper())
 
 
 # ---------------------------------------------------------------------------- mini window
@@ -529,3 +552,263 @@ class MiniWindow(QFrame):
 
     def mouseDoubleClickEvent(self, e):
         self.open_main.emit()
+
+
+def _clock(ts) -> str:
+    import time as _t
+    if not ts:
+        return "–"
+    lt = _t.localtime(ts)
+    return f"{(lt.tm_hour % 12) or 12}:{lt.tm_min:02d}:{lt.tm_sec:02d} {'AM' if lt.tm_hour < 12 else 'PM'}"
+
+
+class CopyWindow(QWidget):
+    """The copy window a paste opens (like SuperCopier's): where from and to, the file
+    being copied, file and total progress, speed graph and every detail - with Pause,
+    Skip and Cancel. Minimizing or closing it doesn't stop the copy: SwiftCopy asks
+    where to keep watching (corner card, tray icon or the full window)."""
+
+    minimized = Signal()        # the user wants it out of the way
+    open_main = Signal()        # "More details" - the full SwiftCopy window
+    pause_clicked = Signal()
+    skip_clicked = Signal()
+    cancel_clicked = Signal()
+    problems_clicked = Signal()
+
+    def __init__(self, icon: QIcon):
+        super().__init__(None, Qt.Window)
+        self.setObjectName("copyWin")
+        self.setWindowIcon(icon)
+        self.setWindowTitle("SwiftCopy")
+        self.setMinimumSize(640, 430)
+        self.resize(680, 450)
+        self._done_timer = QTimer(self)
+        self._done_timer.setSingleShot(True)
+        self._done_timer.timeout.connect(self.hide)
+        self._dest = ""
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 16, 20, 16)
+        lay.setSpacing(10)
+
+        top = QHBoxLayout()
+        top.setSpacing(14)
+        self.ring = ProgressRing(92)
+        top.addWidget(self.ring, 0, Qt.AlignTop)
+        head = QVBoxLayout()
+        head.setSpacing(2)
+        self.kicker = QLabel("COPY")
+        self.kicker.setObjectName("kicker")
+        self.title = QLabel("Copying")
+        self.title.setObjectName("h2")
+        self.from_lbl = QLabel("")
+        self.to_lbl = QLabel("")
+        for w in (self.from_lbl, self.to_lbl):
+            w.setObjectName("muted")
+            w.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        head.addWidget(self.kicker)
+        head.addWidget(self.title)
+        head.addWidget(self.from_lbl)
+        head.addWidget(self.to_lbl)
+        head.addStretch(1)
+        top.addLayout(head, 1)
+        self.graph = SpeedGraph()
+        self.graph.setMinimumSize(270, 90)
+        self.graph.setMaximumWidth(300)
+        top.addWidget(self.graph)
+        lay.addLayout(top)
+
+        self.file = QLabel("")
+        self.file.setObjectName("fileName")
+        self.file.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        lay.addWidget(self.file)
+        row = QHBoxLayout()
+        self.file_bar = QProgressBar()
+        self.file_bar.setObjectName("fileBar")
+        self.file_bar.setRange(0, 1000)
+        self.file_bar.setTextVisible(False)
+        self.file_amount = QLabel("")
+        self.file_amount.setObjectName("muted")
+        self.file_amount.setMinimumWidth(170)
+        self.file_amount.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        row.addWidget(self.file_bar, 1)
+        row.addWidget(self.file_amount)
+        lay.addLayout(row)
+        row = QHBoxLayout()
+        total_cap = QLabel("All files")
+        total_cap.setObjectName("muted")
+        self.total_bar = QProgressBar()
+        self.total_bar.setObjectName("totalBar")
+        self.total_bar.setRange(0, 1000)
+        self.total_bar.setTextVisible(False)
+        self.total_amount = QLabel("")
+        self.total_amount.setObjectName("muted")
+        self.total_amount.setMinimumWidth(170)
+        self.total_amount.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        row.addWidget(total_cap)
+        row.addWidget(self.total_bar, 1)
+        row.addWidget(self.total_amount)
+        lay.addLayout(row)
+
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(8)
+        grid.setVerticalSpacing(8)
+        self.tiles = {}
+        for i, (key, cap) in enumerate((("speed", "Speed"), ("left", "Time left"),
+                                        ("elapsed", "Elapsed"), ("files", "Files"),
+                                        ("start", "Started"), ("end", "Ends (estimate)"),
+                                        ("size", "Copied"), ("problems", "Problems"))):
+            t = Tile(cap)
+            self.tiles[key] = t
+            grid.addWidget(t, i // 4, i % 4)
+        lay.addLayout(grid)
+        lay.addStretch(1)
+
+        buttons = QHBoxLayout()
+        self.more_btn = QPushButton("More details")
+        self.more_btn.setToolTip("Open the full SwiftCopy window: the queue, every file's speed")
+        self.more_btn.clicked.connect(self.open_main.emit)
+        self.min_btn = QPushButton("Minimize")
+        self.min_btn.setToolTip("Keep copying out of the way")
+        self.min_btn.clicked.connect(self._minimize)
+        buttons.addWidget(self.more_btn)
+        buttons.addWidget(self.min_btn)
+        buttons.addStretch(1)
+        self.pause_btn = QPushButton("Pause")
+        self.pause_btn.clicked.connect(self.pause_clicked.emit)
+        self.skip_btn = QPushButton("Skip file")
+        self.skip_btn.clicked.connect(self.skip_clicked.emit)
+        self.cancel_btn = QPushButton("Cancel")
+        self.cancel_btn.setObjectName("danger")
+        self.cancel_btn.clicked.connect(self.cancel_clicked.emit)
+        self.close_btn = QPushButton("Close")
+        self.close_btn.clicked.connect(self.hide)
+        self.problems_btn = QPushButton("Show problems")
+        self.problems_btn.clicked.connect(self.problems_clicked.emit)
+        for b in (self.pause_btn, self.skip_btn, self.cancel_btn, self.problems_btn, self.close_btn):
+            buttons.addWidget(b)
+        lay.addLayout(buttons)
+        self._running = False
+
+    # ------------------------------------------------------------ show / minimize
+    def show_for_copy(self) -> None:
+        self._done_timer.stop()
+        if not self.isVisible():
+            self.graph.clear()
+            scr = QGuiApplication.primaryScreen()
+            if scr is not None:
+                g = scr.availableGeometry()
+                self.move(g.center().x() - self.width() // 2, g.center().y() - self.height() // 2)
+        self.setWindowState(Qt.WindowNoState)
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def _minimize(self) -> None:
+        self.hide()
+        self.minimized.emit()
+
+    def changeEvent(self, e):
+        from PySide6.QtCore import QEvent
+        if e.type() == QEvent.WindowStateChange and self.windowState() & Qt.WindowMinimized:
+            # Not a taskbar button: hand the copy to the corner card / tray / full window.
+            QTimer.singleShot(0, lambda: (self.setWindowState(Qt.WindowNoState), self._minimize()))
+        super().changeEvent(e)
+
+    def closeEvent(self, e):
+        if self._running:
+            e.ignore()
+            self._minimize()  # closing never stops a copy - Cancel does
+        else:
+            super().closeEvent(e)
+
+    def theme_changed(self):
+        self.ring.update()
+        self.graph.update()
+
+    # ------------------------------------------------------------------- update
+    def update_from(self, snap: dict, running: bool, paused: bool, summary: dict) -> None:
+        import time as _t
+        if not self.isVisible():
+            return
+        self._running = running
+        total, done = snap["total_bytes"], snap["done_bytes"]
+        frac = done / total if total else 0.0
+        cur = snap["current"]
+        moving = cur is not None and cur.move
+        mode = "move" if moving else "copy"
+        verb = "Moving" if moving else "Copying"
+        t = self.tiles
+        start, end = snap.get("started_at"), snap.get("ended_at")
+        if running:
+            self._done_timer.stop()
+            state = snap["state"]
+            self.kicker.setText(mode.upper())
+            self.title.setText(f"{verb} {snap['files_total']:,} files" if state == "Copying" else state)
+            self.setWindowTitle(f"{frac * 100:.0f}% · {verb} · SwiftCopy")
+            self.ring.set(frac, mode, format_eta(snap["eta"]), busy=not paused)
+            self.graph.add(snap["speed"], mode, paused)
+            self.graph.show()
+            if cur is not None:
+                src_dir, dst_dir = os.path.dirname(cur.src), os.path.dirname(cur.dst)
+                self._dest = dst_dir
+                fm = self.from_lbl.fontMetrics()
+                w = max(self.from_lbl.width(), 120)
+                self.from_lbl.setText(fm.elidedText(f"From:  {src_dir}", Qt.ElideMiddle, w))
+                self.to_lbl.setText(fm.elidedText(f"To:      {dst_dir}", Qt.ElideMiddle, w))
+                self.file.setText(self.file.fontMetrics().elidedText(
+                    os.path.basename(cur.src), Qt.ElideMiddle, max(self.file.width(), 120)))
+                self.file_bar.setValue(int((cur.done / cur.size if cur.size else 1.0) * 1000))
+                state_txt = " · checking" if cur.status.name == "VERIFYING" else ""
+                self.file_amount.setText(f"{format_size(cur.done)} of {format_size(cur.size)}{state_txt}")
+            self.total_bar.setValue(int(frac * 1000))
+            self.total_amount.setText(f"{frac * 100:.0f}%  ·  {format_size(done)} of {format_size(total)}")
+            t["speed"].setText(f"{format_size(snap['speed'])}/s" if snap["speed"] else "–")
+            t["left"].setText(format_eta(snap["eta"]))
+            t["end"].set_caption("Ends (estimate)")
+            t["end"].setText(_clock(_t.time() + snap["eta"]) if snap["eta"] else "–")
+            t["elapsed"].set_caption("Elapsed")
+            self.pause_btn.setText("Resume" if paused else "Pause")
+            for b in (self.pause_btn, self.skip_btn, self.cancel_btn, self.min_btn):
+                b.show()
+            self.close_btn.hide()
+            self.problems_btn.hide()
+        else:
+            errors = snap["errors"]
+            if summary.get("cancelled"):
+                self.title.setText("Stopped")
+                self.ring.set(frac, "copy", "stopped")
+            elif errors:
+                self.title.setText(f"Finished with {errors} problem(s)")
+                self.ring.set(frac, "bad", "problems")
+            else:
+                self.title.setText("All done")
+                self.ring.set(1.0, "done", f"{summary.get('done', 0):,} files")
+            self.kicker.setText("FINISHED")
+            self.setWindowTitle("Done · SwiftCopy")
+            self.file.setText("")
+            self.file_bar.setValue(1000)
+            self.file_amount.setText("")
+            self.total_bar.setValue(1000 if not summary.get("cancelled") else int(frac * 1000))
+            self.total_amount.setText(format_size(done))
+            took_s = (end - start) if start and end else 0
+            t["speed"].setText(f"{format_size(done / took_s)}/s avg" if took_s >= 0.5 and done
+                               else ("instant" if done else "–"))
+            self.graph.setVisible(len(self.graph.data) > 1)
+            t["left"].setText("–")
+            t["end"].set_caption("Finished")
+            t["end"].setText(_clock(end))
+            t["elapsed"].set_caption("Took")
+            for b in (self.pause_btn, self.skip_btn, self.cancel_btn, self.min_btn):
+                b.hide()
+            self.close_btn.show()
+            self.problems_btn.setVisible(bool(errors))
+            if not errors and not self._done_timer.isActive():
+                self._done_timer.start(6000)  # like SuperCopier: it goes away by itself
+        t["files"].setText(f"{snap['files_done']:,} / {snap['files_total']:,}")
+        t["size"].setText(f"{format_size(done)} / {format_size(total)}")
+        t["problems"].setText(f"{snap['errors']}" if snap["errors"] else "None")
+        t["start"].setText(_clock(start))
+        took = ((end or _t.time()) - start) if start else 0
+        t["elapsed"].setText(format_eta(took) if took >= 1 else ("under a second" if start else "–"))
+
